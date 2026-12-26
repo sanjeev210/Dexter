@@ -1,9 +1,9 @@
-# Open Ultron for Android
+# Open Dexter for Android
 
-The Ultron HUD on your phone. It runs in two modes and switches by itself:
+The Dexter HUD on your phone. It runs in two modes and switches by itself:
 
 - **Linked to your PC**: when the PC answers over Tailscale, the phone uses the PC's
-  brain and tools, its Ultron voice, and the same chat history as the PC.
+  brain and tools, its Dexter voice, and the same chat history as the PC.
 - **Standalone**: away from the PC, the phone answers with free cloud keys (copied from
   your PC when you link, or added on the phone) or with Google's Gemma running on the
   phone itself, and speaks with Android's voice. If one fails, the next one answers. Chats
@@ -14,7 +14,7 @@ This is a test version: tested in an Android emulator, and run on real Xiaomi, H
 
 ## Set up without a PC
 
-The first start asks how Ultron should think (later: Settings > **AI and keys**):
+The first start asks how Dexter should think (later: Settings > **AI and keys**):
 
 - **AI key**: the app opens OpenRouter, NVIDIA or Google (free), or Claude or OpenAI (paid);
   you create a key, copy it, and tap **Paste my key**. It is tried before it is saved. With more than one key, Ultron
@@ -30,9 +30,9 @@ OmniRoute runs on a PC: link the phone to use it.
 
 1. Install [Tailscale](https://tailscale.com/download) on the PC and the phone, and sign
    in to the same account on both.
-2. On the PC, in a terminal: `tailscale serve --bg 8001` (8001 is Ultron's API port;
+2. On the PC, in a terminal: `tailscale serve --bg 8001` (8001 is Dexter's API port;
    use yours). Only devices on your tailnet can reach it.
-3. In the Ultron HUD on the PC: Settings > Phone > **Pair my phone**. It shows a QR code.
+3. In the Dexter HUD on the PC: Settings > Phone > **Pair my phone**. It shows a QR code.
 4. On the phone, open Ultron: Settings > Your PC > Linked to my PC > **Scan the QR code**, and say yes to linking.
    (Or type in the PC address and pairing key shown under the code.)
 
@@ -81,10 +81,10 @@ The phone looks things up itself, with any AI, Gemma too: "weather in Pune", "wh
 
 ## Pilot (Android 11 or newer)
 
-Tap the crosshair and say what to do: "open Clock and set an alarm for 7". Ultron reads the
+Tap the crosshair and say what to do: "open Clock and set an alarm for 7". Dexter reads the
 names of the buttons on the screen, asks your AI for the next step, and taps, types or scrolls.
 
-- Off until you allow **Ultron Pilot** in Android's Accessibility settings. It switches itself off
+- Off until you allow **Dexter Pilot** in Android's Accessibility settings. It switches itself off
   after 5 quiet minutes, and stops when the phone locks.
 - The words on the screen go to the AI you chose. Card numbers and one-time codes are hidden first.
 - It asks on its own bar before sending, buying, deleting, installing and similar taps. It never
@@ -97,12 +97,12 @@ names of the buttons on the screen, asks your AI for the next step, and taps, ty
 Say or type "let me teach you to turn on dark theme", open the app and do it once, then press
 **Done**. From then on "turn on dark theme" repeats those steps, without asking an AI.
 
-- Open the app and wait for "Go ahead": Ultron starts it from its first page, where the repeat will too.
+- Open the app and wait for "Go ahead": Dexter starts it from its first page, where the repeat will too.
 - The bar shows every step it noticed. Some apps (YouTube, and those made with Jetpack Compose) don't tell
   Android about a tap. If a page opened, Ultron goes back by itself and asks for that touch again. Otherwise,
   and with gesture navigation, it tells you: undo it, press **Tap** on the bar and touch the button again.
 - Use **Back** and **Enter** on the bar too: Android doesn't report the gesture or the keyboard's own key.
-- A button that is missing or could be two things stops the task. Ultron never guesses.
+- A button that is missing or could be two things stops the task. Dexter never guesses.
 - A number that says which one it is has to match: the 9:00 alarm is never taken for the 3:33 one. Only a count may change ("3 unread").
 - It asks before the same taps as Pilot. It never learns passwords, codes or card numbers.
 - Tasks stay on the phone. "What have I taught you" lists them, "forget how to ..." removes one.

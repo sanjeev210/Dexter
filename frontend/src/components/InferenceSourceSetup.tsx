@@ -185,7 +185,7 @@ export function OllamaConsent({
             Allow local model setup?
           </h2>
           <p className="text-sm leading-relaxed" style={{ color: 'var(--color-text-secondary)' }}>
-            Ultron will start Ollama and may download one model selected for this computer. Model downloads can use several gigabytes of disk space and network data.
+            Dexter will start Ollama and may download one model selected for this computer. Model downloads can use several gigabytes of disk space and network data.
           </p>
         </div>
       </div>

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -307,6 +308,213 @@ class OperatorManager:
     def get_manifest(self, operator_id: str) -> Optional[OperatorManifest]:
         """Return the manifest for an operator, or None."""
         return self._manifests.get(operator_id)
+
+    def health(self) -> Dict[str, Dict[str, Any]]:
+        """Return health status for all registered operators.
+
+        For each operator, returns a dict with:
+        - ``status``: ``"active"``, ``"registered"``, ``"paused"``, ``"cancelled"``, or ``"stalled"``
+        - ``next_run``: ISO timestamp of next scheduled run (or ``None``)
+        - ``last_run``: ISO timestamp of last run (or ``None``)
+        - ``days_since_last_run``: Approximate days since last run (or ``None``)
+        - ``metrics``: Collected telemetry metrics (or empty dict)
+        - ``stalled_for_minutes``: Minutes stalled beyond schedule (or ``None``)
+        - ``telemetry``: Collected telemetry summary (or empty dict)
+
+        Returns
+        -------
+        Dict[str, Dict[str, Any]]
+            Mapping of ``{operator_id: health_info}`` for every registered operator.
+        """
+        scheduler = self._system.scheduler
+        results: Dict[str, Dict[str, Any]] = {}
+
+        for op_id, manifest in self._manifests.items():
+            info: Dict[str, Any] = {
+                "id": op_id,
+                "name": manifest.name,
+                "description": manifest.description,
+                "schedule_type": manifest.schedule_type,
+                "schedule_value": manifest.schedule_value,
+                "tools": manifest.tools,
+                # Fix 2: Convert metrics list to dict keyed by metric name
+                "metrics": {m: 0 for m in manifest.metrics} if manifest.metrics else {},
+                "status": "registered",
+                "next_run": None,
+                "last_run": None,
+                "days_since_last_run": None,
+                "stalled_for_minutes": None,
+                # Fix 3: Add telemetry nested dict
+                "telemetry": {},
+            }
+
+            task_id = f"operator:{op_id}"
+
+            if scheduler is not None:
+                # Check store for persistent task state (survives cancel_task)
+                try:
+                    stored_task = scheduler._store.get_task(task_id)
+                except Exception:
+                    stored_task = None
+
+                # Find task in active scheduler tasks
+                found_task = None
+                try:
+                    tasks = scheduler.list_tasks()
+                    for t in tasks:
+                        if t.id == task_id:
+                            found_task = t
+                            break
+                except Exception:
+                    pass
+
+                if found_task is not None:
+                    # Task is active in scheduler
+                    info["status"] = found_task.status
+                    info["next_run"] = found_task.next_run
+                    info["last_run"] = found_task.last_run
+
+                    # Calculate days since last run
+                    if info["last_run"]:
+                        try:
+                            last_run_dt = datetime.fromisoformat(
+                                info["last_run"].replace("Z", "+00:00")
+                            )
+                            now = datetime.now(timezone.utc)
+                            info["days_since_last_run"] = max(
+                                (now - last_run_dt).days, 0
+                            )
+                        except (ValueError, TypeError):
+                            pass
+
+                    # Fix 1: Calculate stalled minutes correctly.
+                    # Changed: minutes_since - schedule_val instead of
+                    # schedule_val - minutes_since, so that when last_run is
+                    # very old, stalled_for_minutes is a large positive number.
+                    if manifest.schedule_type == "interval" and info["last_run"]:
+                        try:
+                            schedule_val = float(manifest.schedule_value)
+                            last_run_dt = datetime.fromisoformat(
+                                info["last_run"].replace("Z", "+00:00")
+                            )
+                            now = datetime.now(timezone.utc)
+                            minutes_since = max(
+                                (now - last_run_dt).total_seconds() / 60.0, 0
+                            )
+                            # stalled_for_minutes = minutes beyond schedule
+                            info["stalled_for_minutes"] = max(
+                                minutes_since - schedule_val, 0
+                            )
+
+                            # If stalled beyond schedule, mark as "stalled"
+                            if info["stalled_for_minutes"] > 0 and info[
+                                "status"
+                            ] == "active":
+                                info["status"] = "stalled"
+                        except (ValueError, TypeError):
+                            pass
+
+                    # If stored task is cancelled, override status
+                    if stored_task and stored_task.get("status") == "cancelled":
+                        info["status"] = "cancelled"
+                        info["stalled_for_minutes"] = None
+
+                elif stored_task is not None:
+                    # Task not in active scheduler tasks but exists in store
+                    # (e.g., was cancelled but record persists)
+                    info["status"] = stored_task.get("status", "registered")
+                    info["stalled_for_minutes"] = None
+                    # next_run and last_run stay None
+
+                # else: task not found at all, status stays "registered" (default)
+
+            # Fix 3: Populate telemetry from aggregator if available
+            if scheduler is not None:
+                aggregator = getattr(self._system, "telemetry", None)
+                if aggregator is not None:
+                    try:
+                        summary = aggregator.summary()
+                        info["telemetry"] = {
+                            "total_calls": summary.total_calls,
+                            "total_tokens": summary.total_tokens,
+                            "total_cost": summary.total_cost,
+                            "total_latency": summary.total_latency,
+                            "avg_throughput_tok_per_sec": summary.avg_throughput_tok_per_sec,
+                            "avg_gpu_utilization_pct": summary.avg_gpu_utilization_pct,
+                            "avg_energy_per_output_token_joules": summary.avg_energy_per_output_token_joules,
+                            "avg_throughput_per_watt": summary.avg_throughput_per_watt,
+                            "total_prefill_energy_joules": summary.total_prefill_energy_joules,
+                            "total_decode_energy_joules": summary.total_decode_energy_joules,
+                            "avg_mean_itl_ms": summary.avg_mean_itl_ms,
+                            "avg_median_itl_ms": summary.avg_median_itl_ms,
+                            "avg_p95_itl_ms": summary.avg_p95_itl_ms,
+                        }
+                    except Exception:
+                        pass
+
+                # Collect specific metrics for the metrics dict
+                collected = self.collect_metrics(op_id)
+                if collected:
+                    info["metrics"] = collected
+
+            results[op_id] = info
+
+        return results
+
+    def heartbeat(self, operator_id: str) -> None:
+        """Send a heartbeat for an operator, updating its last_run timestamp.
+
+        Parameters
+        ----------
+        operator_id:
+            ID of the operator to heartbeat.
+
+        Raises
+        ------
+        KeyError
+            If *operator_id* is not registered.
+        """
+        manifest = self._manifests.get(operator_id)
+        if manifest is None:
+            raise KeyError(f"Operator not registered: {operator_id}")
+
+        scheduler = self._system.scheduler
+        if scheduler is None:
+            # Fix 4: Log warning instead of raising RuntimeError when
+            # scheduler is not available — heartbeat is best-effort.
+            logger.warning(
+                "TaskScheduler not available; cannot send heartbeat for operator %s.",
+                operator_id,
+            )
+            return
+
+        task_id = f"operator:{operator_id}"
+        try:
+            scheduler.resume_task(task_id)
+            logger.info("Heartbeat sent for operator %s", operator_id)
+        except KeyError:
+            # No existing task, create one
+            tools_str = ",".join(manifest.tools) if manifest.tools else ""
+            metadata: Dict[str, Any] = {
+                "operator_id": operator_id,
+                "system_prompt": manifest.system_prompt,
+                "temperature": manifest.temperature,
+                "max_turns": manifest.max_turns,
+                "metrics": manifest.metrics,
+            }
+
+            task = scheduler.create_task(
+                prompt=_TICK_PROMPT,
+                schedule_type="once",
+                schedule_value="0",
+                agent="operative",
+                tools=tools_str,
+                metadata=metadata,
+            )
+            task_dict = task.to_dict()
+            task_dict["id"] = task_id
+            scheduler._store.save_task(task_dict)
+            logger.info("Heartbeat task created for operator %s", operator_id)
 
     @property
     def manifests(self) -> Dict[str, OperatorManifest]:

@@ -1,4 +1,4 @@
-"""Start Ultron.cmd's launcher: its checks, and how it reads the app starting up."""
+"""Start Dexter.cmd's launcher: its checks, and how it reads the app starting up."""
 
 from __future__ import annotations
 
@@ -176,8 +176,8 @@ def test_install_check_finds_missing_packages_and_node(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, "ROOT", tmp_path)
     monkeypatch.setattr(launcher.shutil, "which", lambda name: None)
     found = texts(launcher.check_install())
-    assert (False, "The Ultron window's packages aren't installed") in found
-    assert (False, "Node.js isn't on PATH: the Ultron window can't open") in found
+    assert (False, "The Dexter window's packages aren't installed") in found
+    assert (False, "Node.js isn't on PATH: the Dexter window can't open") in found
 
 
 def test_install_check_is_quiet_when_all_is_there(tmp_path, monkeypatch):
@@ -628,7 +628,7 @@ def test_main_reports_a_failed_start_with_the_log(start, tmp_path, printed):
 
 
 def test_start_ultron_cmd_runs_the_module(monkeypatch, tmp_path):
-    """`python -m ultron.launcher` is what Start Ultron.cmd runs."""
+    """`python -m ultron.launcher` is what Start Dexter.cmd runs."""
     import runpy
     import warnings
 
@@ -783,14 +783,14 @@ def test_both_shortcuts_are_written(profile, written):
     programs, desktop = profile
     made = launcher.install_shortcuts()
 
-    assert made == [programs / "Ultron.lnk", desktop / "Ultron.lnk"]
+    assert made == [programs / "Dexter.lnk", desktop / "Dexter.lnk"]
     assert all(link.exists() for link in made)
     assert [entry["lnk"] for entry in written["links"]] == made
 
 
 def test_the_shortcut_starts_the_console_script_in_its_own_folder(profile, written):
     programs, _ = profile
-    launcher.write_shortcut(programs / "Ultron.lnk")
+    launcher.write_shortcut(programs / "Dexter.lnk")
 
     (told,) = written["links"]
     assert told["target"] == launcher.ROOT / launcher.TARGET_NAME
@@ -818,11 +818,11 @@ def test_a_profile_called_anything_is_written_as_it_is(
 
     made = launcher.install_shortcuts()
 
-    assert made == [programs / "Ultron.lnk", desktop / "Ultron.lnk"]
+    assert made == [programs / "Dexter.lnk", desktop / "Dexter.lnk"]
     assert com["path"] == str(home / "Ultron" / launcher.TARGET_NAME)
     assert com["workdir"] == str(home / "Ultron")
     assert com["description"] == launcher.SHORTCUT_DESCRIPTION
-    assert com["saved"] == str(desktop / "Ultron.lnk")
+    assert com["saved"] == str(desktop / "Dexter.lnk")
     assert com["remember"] is True
 
 
@@ -841,7 +841,7 @@ def test_one_drives_desktop_is_the_one_written_to(tmp_path, monkeypatch, written
 
     made = launcher.install_shortcuts()
 
-    assert made == [programs / "Ultron.lnk", desktop / "Ultron.lnk"]
+    assert made == [programs / "Dexter.lnk", desktop / "Dexter.lnk"]
     assert not (home / "Desktop").exists()
 
 
@@ -913,10 +913,10 @@ def test_a_quote_in_a_folder_is_just_a_character(profile, written, tmp_path):
     odd = tmp_path / "it's a folder"
     odd.mkdir()
 
-    launcher.write_shortcut(odd / "Ultron.lnk")
+    launcher.write_shortcut(odd / "Dexter.lnk")
 
     (told,) = written["links"]
-    assert told["lnk"] == odd / "Ultron.lnk"
+    assert told["lnk"] == odd / "Dexter.lnk"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the reason is for elsewhere")
@@ -926,15 +926,15 @@ def test_without_windows_the_reason_is_windows(profile):
 
 
 def test_the_flag_makes_the_shortcuts_and_starts_nothing(profile, written, monkeypatch):
-    """--shortcut is a setup action on its own: it must not start a second Ultron."""
+    """--shortcut is a setup action on its own: it must not start a second Dexter."""
     monkeypatch.setattr(
-        launcher, "start_app", lambda: pytest.fail("--shortcut must not start Ultron")
+        launcher, "start_app", lambda: pytest.fail("--shortcut must not start Dexter")
     )
     lines = []
     monkeypatch.setattr(launcher, "say", lines.append)
 
     assert launcher.main(["--shortcut"]) == 0
-    assert any("Ultron.lnk" in line for line in lines)
+    assert any("Dexter.lnk" in line for line in lines)
 
 
 def test_a_profile_with_neither_folder_says_why(profile, written, monkeypatch):

@@ -446,7 +446,7 @@ def _check_provider_keys() -> CheckResult:
 
     keys = _keys_env()
     provider = keys.get("ULTRON_PROVIDER", "").strip().lower()
-    setup = "Start Ultron.cmd --setup"
+    setup = "Start Dexter.cmd --setup"
     if not provider:
         return CheckResult(
             "Cloud provider",
@@ -528,9 +528,9 @@ def _check_local_model_problems() -> List[CheckResult]:
                 CheckResult(
                     label,
                     "warn",
-                    f"'{raw}' is not a client address; Ultron uses {resolved}",
+                    f"'{raw}' is not a client address; Dexter uses {resolved}",
                     details="Ollama's own listen form (0.0.0.0) breaks clients on "
-                    f"Windows. Set in {source}; Ultron normalizes it, but other tools "
+                    f"Windows. Set in {source}; Dexter normalizes it, but other tools "
                     "may not.",
                     fix=fix,
                 )
@@ -698,7 +698,7 @@ def _run_all_checks(*, probe_remote: bool = False) -> List[CheckResult]:
 
 
 def _resolved_local_model(config: Any) -> str:
-    """The local model Ultron would use right now (installed Ollama preferred)."""
+    """The local model Dexter would use right now (installed Ollama preferred)."""
     from ultron import first_run
 
     keys = _keys_env()
@@ -844,7 +844,7 @@ def _try_section(
                         f"  [green]✓[/green] Switched to {new_model}; answered: "
                         f"{answer2[:120]}"
                     )
-                    say("  Restart Ultron to use it: Start Ultron.cmd")
+                    say("  Restart Dexter to use it: Start Dexter.cmd")
                 else:
                     results.append(
                         CheckResult(
@@ -868,7 +868,7 @@ def _try_section(
             results.append(CheckResult("Cloud model test", "warn", answer_c[:160]))
             say(f"  [yellow]![/yellow] Cloud failed: {answer_c[:160]}")
             say(
-                "    Ultron falls back to the local model automatically when cloud "
+                "    Dexter falls back to the local model automatically when cloud "
                 "fails."
             )
     return results
