@@ -7,9 +7,11 @@ export type Task = { do: 'learn' | 'replay' | 'unlearn'; name: string } | { do: 
 
 let cachedLessons: Lesson[] | null = null;
 let lessonsRequest: Promise<Lesson[]> | null = null;
+let lessonsVersion = 0;
 
 /** Invalidate after a task is taught/removed; the list is otherwise stable for this app session. */
 export function invalidateLessons(): void {
+  lessonsVersion += 1;
   cachedLessons = null;
   lessonsRequest = null;
 }
@@ -18,10 +20,12 @@ export function invalidateLessons(): void {
 export function lessons(): Promise<Lesson[]> {
   if (cachedLessons) return Promise.resolve(cachedLessons);
   if (lessonsRequest) return lessonsRequest;
+  const version = lessonsVersion;
   const request = invoke<{ lessons: Lesson[] }>('plugin:ultronpilot|lessons')
     .then((r) => {
-      cachedLessons = Array.isArray(r.lessons) ? r.lessons : [];
-      return cachedLessons;
+      const result = Array.isArray(r.lessons) ? r.lessons : [];
+      if (version === lessonsVersion) cachedLessons = result;
+      return result;
     })
     .catch(() => []);
   lessonsRequest = request;
