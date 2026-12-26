@@ -9,7 +9,7 @@ export const lessons = (): Promise<Lesson[]> =>
   invoke<{ lessons: Lesson[] }>('plugin:ultronpilot|lessons').then((r) => r.lessons, () => []);
 export const unlearn = (name: string) => invoke('plugin:ultronpilot|unlearn', { name }).catch(() => undefined);
 
-const CALL = /^[^\p{L}\p{M}\p{N}]*((hey|ok|okay)\s+)?(ultron[\s,.!]+)?((please|can you|could you)\s+)*|([\s,]+(please|ultron|sir))*[^\p{L}\p{M}\p{N}]*$/giu;
+const CALL = /^[^\p{L}\p{M}\p{N}]*((hey|ok|okay)\s+)?((ultron|dexter)[\s,.!]+)?((please|can you|could you)\s+)*|([\s,]+(please|ultron|dexter|sir))*[^\p{L}\p{M}\p{N}]*$/giu;
 const plain = (s: string) => s.replace(CALL, '').trim();
 const key = (s: string) => plain(s).toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
 

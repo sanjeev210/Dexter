@@ -22,7 +22,7 @@ const save = (items: Routine[]) => localStorage.setItem(ROUTINES, JSON.stringify
 
 /** What was said without "hey Ultron, please", as typed. */
 const clean = (s: string) =>
-  s.trim().replace(/’/g, "'").replace(/^(?:(?:hey|ok|okay)\s+)?(?:ultron[\s,.!]+)?(?:(?:please|can you|could you)\s+)*/i, '').replace(/(?:[\s,]+(?:please|ultron))?[\s.!?]+$|[\s,]+(?:please|ultron)$/i, '');
+  s.trim().replace(/’/g, "'").replace(/^(?:(?:hey|ok|okay)\s+)?(?:(?:ultron|dexter)[\s,.!]+)?(?:(?:please|can you|could you)\s+)*/i, '').replace(/(?:[\s,]+(?:please|ultron|dexter))?[\s.!?]+$|[\s,]+(?:please|ultron|dexter)$/i, '');
 /** Two ways to say or write the same phrase give the same key. */
 const key = (s: string) => clean(s).toLowerCase().replace(/\bi am\b/g, "i'm").replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
 

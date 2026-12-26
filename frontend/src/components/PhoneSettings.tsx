@@ -27,7 +27,7 @@ const TITLES: Record<SettingsPage, string> = {
   voice: 'Voice and language',
   talk: 'Conversation',
   look: 'Look and theme',
-  support: 'Support Ultron',
+  support: 'Support Dexter',
   about: 'About and help',
   help: 'What you can say',
   notes: 'What’s new',
@@ -41,7 +41,7 @@ const LANGS: Record<Settings['lang'], string> = {
 };
 type LookId = Settings['orb'] | 'humanoid';
 const LOOKS: [LookId, string, string][] = [
-  ['neural', 'Neural orb', 'The red orb that reacts to everything. Ultron’s own'],
+  ['neural', 'Neural orb', 'The orb that reacts to everything. Dexter’s own'],
   ['classic', 'Web orb', 'A glowing web. Lighter, for older phones'],
   ['humanoid', 'Humanoid', 'The hologram, full screen'],
 ];
@@ -116,7 +116,7 @@ export function PhoneSettings(p: Props) {
               <Row icon={Palette} name="Look and theme" now={`${LOOKS.find(([l]) => l === lookOf(s))?.[1]}, ${p.accents[s.accent].label}`} onClick={() => go('look')} />
             </Card>
             <Card>
-              <Row icon={Heart} name="Support Ultron" now={p.supporter ? `Thank you, ${p.supporter.who}` : 'Ultron is free. Help keep it going'} onClick={() => go('support')} />
+              <Row icon={Heart} name="Support Dexter" now={p.supporter ? `Thank you, ${p.supporter.who}` : 'Dexter is free. Help keep it going'} onClick={() => go('support')} />
               <Row icon={CircleHelp} name="About and help" now={found ? `Version ${found} is ready for you` : `Version ${version}`} dot={!!found} onClick={() => go('about')} />
             </Card>
           </>
@@ -161,7 +161,7 @@ export function PhoneSettings(p: Props) {
               <label>
                 Voice engine
                 <select value={s.engine} onChange={(e) => update({ engine: e.target.value as Settings['engine'] })}>
-                  <option value="ultron">Ultron (deep, metallic)</option>
+                  <option value="ultron">Dexter (deep, metallic)</option>
                   <option value="browser">Phone voice (instant)</option>
                   <option value="kokoro">Kokoro (your PC, about 3 s per sentence)</option>
                 </select>
@@ -190,7 +190,7 @@ export function PhoneSettings(p: Props) {
               <input type="range" min="0.7" max="1.5" step="0.05" value={s.rate} onChange={(e) => update({ rate: Number(e.target.value) })} />
             </label>
             <Card>
-              <Switch name="Say “Ultron” to start" now="Follow-ups within 30 seconds don’t need it" on={s.wakeWord} onFlip={(on) => update({ wakeWord: on })} />
+              <Switch name="Say “Dexter” to start" now="Follow-ups within 30 seconds don’t need it" on={s.wakeWord} onFlip={(on) => update({ wakeWord: on })} />
             </Card>
           </>
         )}
@@ -199,7 +199,7 @@ export function PhoneSettings(p: Props) {
           <>
             <Pick name="Replies" now={s.replyStyle} from={[['short', 'Short'], ['detailed', 'Detailed']]} onPick={(v) => update({ replyStyle: v })} />
             <label>
-              Ultron calls you
+              Dexter calls you
               <input value={s.callMe} onChange={(e) => update({ callMe: e.target.value })} placeholder="sir" />
             </label>
             <label>
@@ -228,7 +228,7 @@ export function PhoneSettings(p: Props) {
                 ))}
               </Card>
             </fieldset>
-            <p className="jv-hint">Ultron opens with this one. Say “humanoid mode” or “orb mode”, or tap the figure at the top, to change it for now.</p>
+            <p className="jv-hint">Dexter opens with this one. Say “humanoid mode” or “orb mode”, or tap the figure at the top, to change it for now.</p>
             <fieldset>
               <legend>Colour <output>{p.accents[s.accent].label}</output></legend>
               <div className="jv-swatches">
@@ -245,9 +245,13 @@ export function PhoneSettings(p: Props) {
         {page === 'about' && (
           <>
             <UpdateRow s={p.updates} />
+            <section className="ps-ident" aria-label="About Dexter">
+              <p><b>Dexter</b> is your personal AI assistant: it listens, answers out loud, and in Pilot it works your phone for you.</p>
+              <p className="ps-ident-sub">Open source, by Nitish and contributors.</p>
+            </section>
             <Card>
               <Row name="What’s new" now="What changed in each version" onClick={() => go('notes')} />
-              <Row name="What you can say" now="Examples for everything Ultron does" onClick={() => go('help')} />
+              <Row name="What you can say" now="Examples for everything Dexter does" onClick={() => go('help')} />
             </Card>
             <Links from={[['problem', 'Report a problem', 'Opens GitHub. Never post your AI keys'], ['privacy', 'Privacy', 'What leaves your phone, and where it goes'], ['star', 'Source code', 'Open source, by Nitish and contributors'], ['credits', 'Credits', 'The projects Pilot builds on']]} />
             <Reset onReset={p.onReset} />
@@ -363,8 +367,8 @@ function Support({ supporter, onKey, onSupport }: { supporter: Props['supporter'
   const [bad, setBad] = useState(false);
   return (
     <>
-      <p className="jv-hint">Ultron is free and open source. A small tip pays for the time that goes into it.</p>
-      <button className="jv-reset jv-go" onClick={onSupport}>Support Ultron</button>
+      <p className="jv-hint">Dexter is free and open source. A small tip pays for the time that goes into it.</p>
+      <button className="jv-reset jv-go" onClick={onSupport}>Support Dexter</button>
       {supporter ? (
         <p className="jv-hint">Thank you, {supporter.who}. New features reach you first{supporter.exp < '2090' ? `, until ${supporter.exp}` : ''}.</p>
       ) : (
@@ -385,13 +389,15 @@ function Support({ supporter, onKey, onSupport }: { supporter: Props['supporter'
 
 const CSS = `
 .jv-phone .jv-drawer.ps{position:fixed;inset:0;z-index:10;display:block;color-scheme:dark;padding-top:0;animation:ps-in .22s cubic-bezier(.2,.8,.2,1)}
-.ps-head{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:8px;max-width:640px;margin:0 auto;padding:max(env(safe-area-inset-top),36px) 0 14px;background:#0d0404}
+.ps-head{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:8px;max-width:640px;margin:0 auto;padding:max(env(safe-area-inset-top),36px) 0 14px;background:#050810}
 .ps-head .ph-ico{flex:none;margin-left:-10px}
 .jv-phone .ps-head h2{flex:1;min-width:0;line-height:1.15;outline:none;overflow-wrap:anywhere}
 .ps-page{display:flex;flex-direction:column;gap:22px;max-width:640px;margin:0 auto;padding-top:6px;animation:ps-in .22s cubic-bezier(.2,.8,.2,1)}
 @keyframes ps-in{from{opacity:0;transform:translateX(24px)}}
-.ps-card{overflow:hidden;border:1px solid var(--edge);border-radius:24px;background:#1d0b0b}
+.ps-card{overflow:hidden;border:1px solid var(--edge);border-radius:24px;background:#0a1020}
 .ps-card>*+*{border-top:1px solid var(--edge)}
+.ps-ident p{margin:0 0 6px;font-size:16px;line-height:1.5;color:var(--text)}.ps-ident b{font-weight:600}
+.ps-ident-sub{font-size:14px;line-height:1.4;color:var(--muted)}
 .jv-phone .jv-drawer .ps-row{display:flex;flex-direction:row;align-items:center;gap:18px;width:100%;min-height:72px;padding:12px 18px;border-width:0;background:none;color:var(--text);text-align:left;font:400 16px/1.35 "Geist Variable",sans-serif}
 .ps-card>.ps-row+.ps-row{border-top:1px solid var(--edge)!important}
 .ps-row:active{background:rgba(255,255,255,.07)}

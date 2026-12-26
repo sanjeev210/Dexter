@@ -1,0 +1,14 @@
+name: Dexter tests
+on:
+  push:
+    branches: [wip/operator-health-fix]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e . pytest pytest-asyncio fastapi psutil
+      - run: python -m pytest tests/operators/ tests/test_launcher.py -q --tb=short
