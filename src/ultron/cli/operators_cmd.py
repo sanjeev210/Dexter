@@ -257,7 +257,7 @@ def status() -> None:
     if not rows:
         console.print("No operators found.")
         return
-    keys = list(dict.fromkeys(k for row in rows for k in row))
+    keys = ["id", "status", "last_run"]
     table = Table(*keys)
     for row in rows:
         table.add_row(*(str(row.get(k, "-")) for k in keys))
