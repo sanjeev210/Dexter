@@ -25,7 +25,7 @@
 | Partial speech results end-to-end | Done (Step 1; not verified on device) |
 | No duplicate final results / stale callback protection | Done (Step 2; not verified on device) |
 | Listen cancel/timeout handling | Done (Step 2; not verified on device) |
-| Instant commands before AI (and test coverage) | Not started |
+| Instant commands before AI (and test coverage) | Done (Step 3; not verified on device) |
 | Ordered sentence TTS (queueing, cancellation, timeout) | Not started |
 | Full test/typecheck verification after each step | Pending |
 | Android device verification | **Not verified** |
@@ -54,4 +54,12 @@
 - `phone.ts`: `listenOnce()` now has a 20 s timeout that calls `stopNative()` to cancel the native recognizer and resolves `''` so listening can restart.
 - Kotlin `VoicePlugin`: added a 20 s listen watchdog (cleared on answer/fail/stop/destroy), guarded `onResults` against stale invoke/recognizer callbacks, and reused the main-thread handler for disconnect retries.
 - Tests: added `listenGuard.test.ts` and `listenOnce` timeout tests in `phone.voice.test.ts`; full suite 55 files / 458 tests passing; `tsc -b` passes and `vite build` completes.
+- Android behavior remains **not verified** on a device.
+
+### Step 3 — Instant commands before AI
+
+- Added `cachedLessons()` in `teach.ts` so the list prefetched while listening can be read synchronously.
+- Extracted `instantTurn()` (`frontend/src/lib/instant.ts`) with the existing order: taught task > look > routine > memory (standalone only) > deterministic command. It returns a speak result, a Pilot-blocked state, or `null` for the AI route.
+- `UltronPage.tsx` now calls `instantTurn()` before any AI setup and returns immediately after speaking an instant result; camera and Pilot commands remain ahead of it.
+- Tests: added `instant.test.ts` covering precedence, cached-lesson fast path, cold-cache fallback, Pilot gating, linked-memory skip, and command fallback to AI; added `cachedLessons` coverage in `teach.test.ts`. Full suite 56 files / 467 tests passing; `tsc -b` passes.
 - Android behavior remains **not verified** on a device.

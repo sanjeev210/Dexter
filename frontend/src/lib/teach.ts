@@ -5,26 +5,29 @@ import { errorText } from './brain';
 export type Lesson = { name: string; steps: string[] };
 export type Task = { do: 'learn' | 'replay' | 'unlearn'; name: string } | { do: 'list' };
 
-let cachedLessons: Lesson[] | null = null;
+let cached: Lesson[] | null = null;
 let lessonsRequest: Promise<Lesson[]> | null = null;
 let lessonsVersion = 0;
 
 /** Invalidate after a task is taught/removed; the list is otherwise stable for this app session. */
 export function invalidateLessons(): void {
   lessonsVersion += 1;
-  cachedLessons = null;
+  cached = null;
   lessonsRequest = null;
 }
 
+/** The prefetched list, or null when it has not been loaded yet. */
+export const cachedLessons = (): Lesson[] | null => cached;
+
 /** Cache the native lookup so it can be prefetched while Android is still listening. */
 export function lessons(): Promise<Lesson[]> {
-  if (cachedLessons) return Promise.resolve(cachedLessons);
+  if (cached) return Promise.resolve(cached);
   if (lessonsRequest) return lessonsRequest;
   const version = lessonsVersion;
   const request = invoke<{ lessons: Lesson[] }>('plugin:ultronpilot|lessons')
     .then((r) => {
       const result = Array.isArray(r.lessons) ? r.lessons : [];
-      if (version === lessonsVersion) cachedLessons = result;
+      if (version === lessonsVersion) cached = result;
       return result;
     })
     .catch(() => []);

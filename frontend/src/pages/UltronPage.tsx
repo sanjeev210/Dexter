@@ -3,7 +3,7 @@ import type React from 'react';
 import { useNavigate } from 'react-router';
 import { ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio } from '../lib/api';
-import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, lookCommand, onPhone, onVoicePartial, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
+import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, onPhone, onVoicePartial, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isHindi, replyIn } from '../lib/language';
 import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
@@ -23,11 +23,10 @@ import { LinkQr, PhoneScan } from '../components/PhoneLink';
 import { PhoneSetup, type SetupStep } from '../components/PhoneSetup';
 import { answer, cloudNames, forgetPcKeys, gemmaState, pcKeys, routes as phoneRoutes, warmGemma, why } from '../lib/brain';
 import { hydrateVault } from '../lib/vault';
-import { parseCommand, runCommand } from '../lib/commands';
-import { routineCommand } from '../lib/routines';
 import { fly, pilotState } from '../lib/pilot';
-import { lessons, parseTask, runTask } from '../lib/teach';
-import { facts, HANDS_NOTE, memoryCommand, memoryNote } from '../lib/skills';
+import { lessons } from '../lib/teach';
+import { facts, HANDS_NOTE, memoryNote } from '../lib/skills';
+import { instantTurn } from '../lib/instant';
 import { PhoneVision } from '../components/PhoneVision';
 import { IN_APP, VisionMode, visionFrame } from '../components/VisionMode';
 import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type BrainErrorDetail, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
@@ -1075,34 +1074,28 @@ export function UltronPage() {
         abortRef.current = null;
         return go('idle');
       }
-      // A task you taught comes first: its name may read like a command ("open YouTube and…").
-      const known = onPhone() ? await lessons() : [];
-      const task = onPhone() ? parseTask(text, known.map((l) => l.name)) : null;
-      if (task && (task.do === 'learn' || task.do === 'replay')) {
-        const state = await pilotState();
-        if (state !== 'ready') {
-          setPilotCard(state);
-          abortRef.current = null;
-          return go('idle');
-        }
-      }
-      const newLook = onPhone() && !task ? lookCommand(text) : null;
-      if (newLook) setLook(newLook);
-      const routine = onPhone() && !task && !newLook ? await routineCommand(text, () => runId === runIdRef.current) : null;
-      const command = onPhone() && !task && !newLook && !routine ? parseCommand(text, isSynced()) : null;
-      const did =
-        (task && (await runTask(task, known, abort.signal))) ||
-        (newLook && LOOK_SAID[newLook]) ||
-        routine ||
-        (onPhone() && !isSynced() && memoryCommand(text)) ||
-        (command && (await runCommand(command)));
+      // Instant phone turns: taught tasks, look, routines, memory, commands.
+      // Uses prefetched lessons when warm so a direct command never waits on the native store.
+      const instant = onPhone()
+        ? await instantTurn(text, {
+            linked: isSynced(),
+            still: () => runId === runIdRef.current,
+            signal: abort.signal,
+          })
+        : null;
       voiceTimer.mark('command_decision');
       if (runId !== runIdRef.current) return;
-      if (did) {
-        say({ role: 'ultron', text: did });
+      if (instant?.kind === 'pilot') {
+        setPilotCard(instant.state);
+        abortRef.current = null;
+        return go('idle');
+      }
+      if (instant?.kind === 'speak') {
+        if (instant.look) setLook(instant.look);
+        say({ role: 'ultron', text: instant.text });
         go('speaking');
         voiceTimer.mark('first_tts_enqueue');
-        await playBrowser(did, runId);
+        await playBrowser(instant.text, runId);
         voiceTimer.mark('turn_complete');
         if (runId !== runIdRef.current) return;
         abortRef.current = null;

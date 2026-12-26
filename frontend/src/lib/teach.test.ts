@@ -11,7 +11,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   },
 }));
 
-import { invalidateLessons, lessons, parseTask, runTask } from './teach';
+import { cachedLessons, invalidateLessons, lessons, parseTask, runTask } from './teach';
 
 const known = ['send my report', 'open youtube and play lonely'];
 
@@ -62,4 +62,11 @@ it('coalesces and caches native lesson reads until invalidated', async () => {
   invalidateLessons();
   await lessons();
   expect(native.calls.filter(([command]) => command === 'plugin:ultronpilot|lessons')).toHaveLength(2);
+});
+
+it('exposes the prefetched lessons without another native read', async () => {
+  invalidateLessons();
+  expect(cachedLessons()).toBeNull();
+  await lessons();
+  expect(cachedLessons()).toEqual([{ name: 'send my report', steps: ['open Gmail'] }]);
 });
