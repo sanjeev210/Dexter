@@ -244,6 +244,26 @@ def install(path: str) -> None:
 # -- Helpers -----------------------------------------------------------------
 
 
+@operators.command()
+def status() -> None:
+    """Show the status of all operators."""
+    console = Console()
+    try:
+        system, manager = _build_system_with_operators()
+        rows = manager.status()
+    except Exception as exc:
+        console.print(f"Error: {exc}", style="red", markup=False)
+        raise SystemExit(1)
+    if not rows:
+        console.print("No operators found.")
+        return
+    keys = list(dict.fromkeys(k for row in rows for k in row))
+    table = Table(*keys)
+    for row in rows:
+        table.add_row(*(str(row.get(k, "-")) for k in keys))
+    console.print(table)
+
+
 def _find_manifest(operator_id: str):
     """Find an operator manifest by ID across known directories."""
     from ultron.core.config import DEFAULT_CONFIG_DIR
