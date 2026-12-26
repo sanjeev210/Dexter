@@ -1062,7 +1062,9 @@ export function UltronPage() {
       if (did) {
         say({ role: 'ultron', text: did });
         go('speaking');
+        voiceTimer.mark('first_tts_enqueue');
         await playBrowser(did, runId);
+        voiceTimer.mark('turn_complete');
         if (runId !== runIdRef.current) return;
         abortRef.current = null;
         return resume();
