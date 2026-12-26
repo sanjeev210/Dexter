@@ -64,6 +64,27 @@ def test_the_hindi_voice_and_detection_come_from_the_pack():
     assert not ultron_voice.is_hindi("Open my email and read the latest message.")
 
 
+def test_voice_commands_pick_known_male_and_female_edge_voices():
+    assert ultron_voice.HINDI_VOICE_FEMALE == "hi-IN-SwaraNeural"
+    assert ultron_voice.VOICE_FEMALE == "en-US-AriaNeural"
+    assert ultron_voice.choose_voice("नमस्ते", lang="hi", male=True) == ultron_voice.HINDI_VOICE
+    assert ultron_voice.choose_voice("नमस्ते", lang="hi", male=False) == ultron_voice.HINDI_VOICE_FEMALE
+    assert ultron_voice.choose_voice("Hello", lang="en", male=True) == ultron_voice.VOICE
+    assert ultron_voice.choose_voice("Hello", lang="en", male=False) == ultron_voice.VOICE_FEMALE
+    # Existing auto-detection / configured desktop voice still works when no command is given.
+    assert ultron_voice.choose_voice("नमस्ते") == ultron_voice.HINDI_VOICE
+    assert ultron_voice.choose_voice("Hello", "custom-voice") == "custom-voice"
+
+
+def test_speak_request_carries_language_and_gender():
+    req = ultron_brain._SpeakRequest(text="hello", lang="hi", male=False)
+    assert req.lang == "hi"
+    assert req.male is False
+    old = ultron_brain._SpeakRequest(text="hello")
+    assert old.lang is None
+    assert old.male is None
+
+
 @pytest.mark.parametrize(
     "tool, args, refusal",
     [

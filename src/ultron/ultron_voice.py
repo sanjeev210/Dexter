@@ -18,10 +18,12 @@ import numpy as np
 from ultron import languages
 
 VOICE = os.environ.get("ULTRON_VOICE", "en-US-ChristopherNeural")
+VOICE_FEMALE = os.environ.get("ULTRON_VOICE_FEMALE", "en-US-AriaNeural")
 PITCH = os.environ.get("ULTRON_PITCH", "-12Hz")
 RATE = os.environ.get("ULTRON_RATE", "-6%")
 # Hindi (Devanagari) read by an English voice comes out mangled: it gets a Hindi voice.
 HINDI_VOICE = os.environ.get("ULTRON_HINDI_VOICE", languages.get("hi")["tts_voice"])
+HINDI_VOICE_FEMALE = os.environ.get("ULTRON_HINDI_VOICE_FEMALE", "hi-IN-SwaraNeural")
 # Hindi in Latin letters ("haan sir, koi aur baat") too: the model often writes it that
 # way, and the Hindi voice reads it far better (Whisper check: 0.97 vs 0.78 match).
 # ponytail: a word list, not a language model; grow it from what Ultron actually says.
@@ -77,16 +79,44 @@ def warm() -> None:
     threading.Thread(target=load, name="ultron-voice-warm", daemon=True).start()
 
 
-def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
+def choose_voice(
+    text: str,
+    voice: str | None = None,
+    *,
+    lang: str | None = None,
+    male: bool | None = None,
+) -> str:
+    """Pick an Edge voice. Explicit lang/male (phone voice commands) override auto-detection."""
+    code = (lang or "").lower().replace("_", "-").split("-")[0]
+    if code in {"hi", "en"}:
+        hindi = code == "hi"
+    else:
+        hindi = is_hindi(text)
+    if hindi:
+        return HINDI_VOICE_FEMALE if male is False else HINDI_VOICE
+    if male is False:
+        return VOICE_FEMALE
+    return voice or VOICE
+
+
+def synth(
+    text: str,
+    voice: str | None = None,
+    *,
+    lang: str | None = None,
+    male: bool | None = None,
+) -> tuple[np.ndarray, int]:
     """Text -> (mono float32 audio with the Ultron effect, sample rate). Needs internet (Edge TTS)."""
     import edge_tts
     import soundfile as sf
+
+    picked = choose_voice(text, voice, lang=lang, male=male)
 
     async def grab() -> bytes:
         buf = b""
         async for chunk in edge_tts.Communicate(
             text,
-            HINDI_VOICE if is_hindi(text) else voice or VOICE,
+            picked,
             rate=RATE,
             pitch=PITCH,
         ).stream():

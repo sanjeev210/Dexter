@@ -6,6 +6,7 @@ import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio 
 import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, onPhone, onVoicePartial, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isHindi, replyIn } from '../lib/language';
+import { applyVoiceCommand, clearOneShot, explainHindiPrompt, HINDI_VOICE_MISSING_MESSAGE, isHindiVoiceMissing, kokoroVoiceFor, nativeLocale, parseVoiceCommand, restoreVoiceMode, speechLanguage, voiceCommandReply, voiceLanguageInstruction, voiceStorageKey, type VoiceMode } from '../lib/voiceMode';
 import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
 import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusal';
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, isOwnerBlob, type Verdict } from '../lib/voiceCheck';
@@ -164,14 +165,24 @@ function loadSettings(): Settings {
   }
 }
 
+function loadVoiceMode(settings: Settings): VoiceMode {
+  try {
+    return restoreVoiceMode(JSON.parse(localStorage.getItem(voiceStorageKey()) || 'null'), settings);
+  } catch {
+    return restoreVoiceMode(null, settings);
+  }
+}
+
 /** brief: for Gemma on the phone, which reads its rules slowly and has no PC setup to explain. */
-function systemPrompt(s: Settings, brief = false): string {
+function systemPrompt(s: Settings, brief = false, voice?: VoiceMode): string {
   const length =
     s.replyStyle === 'short'
       ? 'Reply in one to three short spoken sentences.'
       : 'Reply thoroughly but conversationally, in short spoken sentences.';
   const language =
-    s.lang === 'pt-BR'
+    voice
+      ? voiceLanguageInstruction(voice)
+      : s.lang === 'pt-BR'
       ? 'Always reply in Brazilian Portuguese, whatever language the request is in. Address the user as "senhor".'
       : s.lang === 'hi-IN'
       ? 'Reply in simple spoken Hindi written in Devanagari script (keep English tech words in Latin letters).'
@@ -182,7 +193,7 @@ function systemPrompt(s: Settings, brief = false): string {
     return (
       'You are Dexter, a calm, precise personal AI assistant speaking out loud. ' +
       'Asked who you are or who made you, say exactly: I am Dexter, an Artificial Intelligence created by your creator. Never call yourself Gemma. ' +
-      `${s.lang === 'hi-IN' ? language : 'Reply in English, or in Devanagari if the user speaks Hindi.'} ${length} No markdown, lists or emoji. ` +
+      `${voice ? language : s.lang === 'hi-IN' ? language : 'Reply in English, or in Devanagari if the user speaks Hindi.'} ${length} No markdown, lists or emoji. ` +
       (s.callMe ? `Call the user "${s.callMe}" sometimes. ` : '') +
       `It is ${new Date().toLocaleString()}.`
     );
@@ -255,11 +266,15 @@ async function* streamTokens(url: string, body: object, signal: AbortSignal, hea
 }
 
 /** Ultron's voice from the local server (deep neural voice + metallic effect). */
-async function ultronSpeech(text: string, signal?: AbortSignal): Promise<Blob> {
+async function ultronSpeech(
+  text: string,
+  signal?: AbortSignal,
+  voice?: { lang: 'en' | 'hi'; male: boolean },
+): Promise<Blob> {
   const r = await fetch(hub() + '/v1/ultron/speak', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ text: text.slice(0, 1500) }),
+    body: JSON.stringify({ text: text.slice(0, 1500), ...(voice ? { lang: voice.lang, male: voice.male } : {}) }),
     signal,
   });
   if (!r.ok) throw new Error(`voice ${r.status}`);
@@ -284,6 +299,18 @@ export function UltronPage() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const [voiceMode, setVoiceModeState] = useState<VoiceMode>(() => loadVoiceMode(settings));
+  const voiceModeRef = useRef(voiceMode);
+  voiceModeRef.current = voiceMode;
+  const saveVoiceMode = useCallback((next: VoiceMode) => {
+    voiceModeRef.current = next;
+    setVoiceModeState(next);
+    try {
+      localStorage.setItem(voiceStorageKey(), JSON.stringify({ language: next.language, gender: next.gender }));
+    } catch {
+      /* private mode: voice mode still lasts for this session */
+    }
+  }, []);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsPage, setSettingsPage] = useState<SettingsPage>('menu'); // phone
   // First run: the setup tour (step VOICE records the owner's voice). null = closed.
@@ -629,10 +656,19 @@ export function UltronPage() {
   };
   const netErrRef = useRef(0); // consecutive "network" errors from the recognizer
   const bargeRef = useRef<() => void>(() => {}); // stop speaking + listen (set below)
+  const missingHindiReportedRef = useRef(false);
+  const lastAnswerRef = useRef(''); // last answer, so "explain in Hindi" can simplify it
   const [awakeUntil, setAwakeUntil] = useState(0);
   const [heardLive, setHeardLive] = useState('');
 
-  const update = (patch: Partial<Settings>) =>
+  const update = (patch: Partial<Settings>) => {
+    if (onPhone() && (patch.lang !== undefined || patch.kokoroVoice !== undefined)) {
+      saveVoiceMode({
+        language: patch.lang !== undefined ? (patch.lang === 'hi-IN' ? 'hi' : 'en') : voiceModeRef.current.language,
+        gender: patch.kokoroVoice !== undefined ? (patch.kokoroVoice[1] === 'f' ? 'female' : 'male') : voiceModeRef.current.gender,
+        oneShotHindi: false,
+      });
+    }
     setSettings((s) => {
       const next = { ...s, ...patch };
       try {
@@ -642,6 +678,7 @@ export function UltronPage() {
       }
       return next;
     });
+  };
 
   // Ultron's look (orb or humanoid) is saved on the server, so a voice command, this panel and the
   // Settings page agree. It is kept apart from the orb settings: switching must not restart the mic loop.
@@ -1003,14 +1040,36 @@ export function UltronPage() {
   }, []);
 
   const playBrowser = useCallback(
-    (text: string, runId: number) =>
+    (text: string, runId: number, mode?: VoiceMode) =>
       new Promise<void>((resolve) => {
         if (runId !== runIdRef.current) return resolve();
         const s = settingsRef.current;
+        const voice = onPhone() ? (mode ?? voiceModeRef.current) : undefined;
         // Hindi needs a Hindi voice: an English one mangles it
-        const hindi = isHindi(text);
+        const hindi = voice ? speechLanguage(voice, text) === 'hi' : isHindi(text);
         // Android's WebView has no speechSynthesis: the phone's own voice instead.
-        if (onPhone()) return void speakNative(text, hindi ? 'hi-IN' : s.lang, isMaleVoice(s.kokoroVoice), s.rate).catch(() => undefined).then(resolve);
+        if (onPhone()) {
+          const lang = voice ? nativeLocale(voice, text, s.lang) : hindi ? 'hi-IN' : s.lang;
+          const male = voice ? voice.gender === 'male' : isMaleVoice(s.kokoroVoice);
+          return void speakNative(text, lang, male, s.rate)
+            .then(() => {
+              if (hindi) missingHindiReportedRef.current = false;
+            })
+            .catch((e) => {
+              if (!isHindiVoiceMissing(e)) return;
+              if (!missingHindiReportedRef.current) {
+                missingHindiReportedRef.current = true;
+                say({ role: 'system', text: HINDI_VOICE_MISSING_MESSAGE });
+                // Hindi cannot read the warning, so say it once in the English voice.
+                void speakNative(HINDI_VOICE_MISSING_MESSAGE, 'en-US', true, s.rate).catch(() => undefined);
+              }
+              // Only the phone's own voice depends on Android's Hindi data; linked PC voices work without it.
+              if ((!isSynced() || s.engine === 'browser') && (voiceModeRef.current.language === 'hi' || voiceModeRef.current.oneShotHindi)) {
+                saveVoiceMode({ ...voiceModeRef.current, language: 'en', oneShotHindi: false });
+              }
+            })
+            .then(resolve);
+        }
         const u = new SpeechSynthesisUtterance(text);
         const v = hindi ? speechSynthesis.getVoices().find((x) => x.lang === 'hi-IN') : pickBrowserVoice(s.browserVoice);
         if (v) u.voice = v;
@@ -1019,7 +1078,7 @@ export function UltronPage() {
         u.onend = u.onerror = () => resolve();
         speechSynthesis.speak(u);
       }),
-    [],
+    [saveVoiceMode, say],
   );
 
   const interrupt = useCallback(() => {
@@ -1031,6 +1090,7 @@ export function UltronPage() {
     markSpoke(); // keep filtering echo of the cut-off reply
     abortRef.current?.abort();
     abortRef.current = null;
+    if (onPhone() && voiceModeRef.current.oneShotHindi) saveVoiceMode(clearOneShot(voiceModeRef.current));
     // Drop the empty "thinking" reply line if it never got any text (e.g. stopped
     // while thinking): otherwise its "···" placeholder stays in the transcript.
     setLog((l) =>
@@ -1044,7 +1104,33 @@ export function UltronPage() {
       /* already stopped */
     }
     sourceRef.current = null;
-  }, []);
+  }, [saveVoiceMode]);
+
+  /** Speak one short built-in reply (voice command acknowledgement) with the active engine. */
+  const playReply = useCallback(
+    async (text: string, runId: number, mode?: VoiceMode, signal?: AbortSignal) => {
+      const s = settingsRef.current;
+      const clean = cleanForSpeech(text, s.creator);
+      const engine = isSynced() ? s.engine : 'browser';
+      go('speaking');
+      if (engine === 'browser') return playBrowser(clean, runId, mode);
+      const blob = await (engine === 'kokoro'
+        ? synthesizeSpeech(clean, {
+            voiceId: mode ? kokoroVoiceFor(mode, s.kokoroVoice, clean) : s.kokoroVoice,
+            speed: s.rate,
+            signal,
+          })
+        : ultronSpeech(
+            clean,
+            signal,
+            mode ? { lang: speechLanguage(mode, clean), male: mode.gender === 'male' } : undefined,
+          )).catch(() => null);
+      if (runId !== runIdRef.current) return;
+      if (blob) await playKokoro(blob, runId);
+      else await playBrowser(clean, runId, mode);
+    },
+    [go, playBrowser, playKokoro],
+  );
 
   // ------------------------------------------------------------- conversation
   const respond = useCallback(
@@ -1056,12 +1142,57 @@ export function UltronPage() {
       const s = settingsRef.current;
       orbRef.current.effort = 'easy';
       orbRef.current.tools = 0;
+      missingHindiReportedRef.current = false;
       // A new question retires the last error: whatever it was about is over, and a
       // panel that outlives its failure reads as a current one (the X still works).
       setErrorReport(null);
       go('thinking');
       say({ role: 'user', text });
       if (LEARN_VOICE.test(text)) setTour(VOICE);
+
+      // Phone voice commands: switch language/gender or explain the last answer once in Hindi.
+      let turnVoice = voiceModeRef.current;
+      if (onPhone()) {
+        if (turnVoice.oneShotHindi) {
+          turnVoice = clearOneShot(turnVoice);
+          saveVoiceMode(turnVoice);
+        }
+        const command = parseVoiceCommand(text);
+        if (command && command !== 'explain-hindi') {
+          const next = applyVoiceCommand(turnVoice, command);
+          saveVoiceMode(next);
+          const reply = voiceCommandReply(command, next);
+          say({ role: 'ultron', text: reply });
+          voiceTimer.mark('first_tts_enqueue');
+          await playReply(reply, runId, next, abort.signal);
+          voiceTimer.mark('turn_complete');
+          if (runId !== runIdRef.current) return;
+          abortRef.current = null;
+          return resume();
+        }
+        if (command === 'explain-hindi') {
+          const previous = lastAnswerRef.current.trim();
+          if (!previous) {
+            const reply = 'There is no previous answer to explain yet.';
+            say({ role: 'ultron', text: reply });
+            voiceTimer.mark('first_tts_enqueue');
+            await playReply(reply, runId, turnVoice, abort.signal);
+            voiceTimer.mark('turn_complete');
+            if (runId !== runIdRef.current) return;
+            abortRef.current = null;
+            return resume();
+          }
+          turnVoice = applyVoiceCommand(turnVoice, 'explain-hindi');
+          saveVoiceMode(turnVoice);
+        }
+      }
+      const explainHindi = onPhone() && turnVoice.oneShotHindi;
+      const modelText = explainHindi ? explainHindiPrompt(lastAnswerRef.current) : text;
+      const endOneShot = () => {
+        if (turnVoice.oneShotHindi && voiceModeRef.current.oneShotHindi) {
+          saveVoiceMode(clearOneShot(voiceModeRef.current));
+        }
+      };
 
       const view = onPhone() ? cameraCommand(text, camRef.current) : null;
       if (view) {
@@ -1077,7 +1208,7 @@ export function UltronPage() {
       }
       // Instant phone turns: taught tasks, look, routines, memory, commands.
       // Uses prefetched lessons when warm so a direct command never waits on the native store.
-      const instant = onPhone()
+      const instant = onPhone() && !explainHindi
         ? await instantTurn(text, {
             linked: isSynced(),
             still: () => runId === runIdRef.current,
@@ -1094,20 +1225,22 @@ export function UltronPage() {
       if (instant?.kind === 'speak') {
         if (instant.look) setLook(instant.look);
         say({ role: 'ultron', text: instant.text });
+        lastAnswerRef.current = cleanForSpeech(instant.text);
         go('speaking');
         voiceTimer.mark('first_tts_enqueue');
-        await playBrowser(instant.text, runId);
+        await playBrowser(instant.text, runId, turnVoice);
         voiceTimer.mark('turn_complete');
         if (runId !== runIdRef.current) return;
         abortRef.current = null;
         return resume();
       }
-      if (onPhone() && flyingRef.current) {
+      if (onPhone() && flyingRef.current && !explainHindi) {
         const said = await fly(text, loadLink(), abort.signal);
         if (runId !== runIdRef.current) return;
         say({ role: 'ultron', text: said });
+        lastAnswerRef.current = cleanForSpeech(said);
         go('speaking');
-        await playBrowser(said, runId);
+        await playBrowser(said, runId, turnVoice);
         if (runId !== runIdRef.current) return;
         abortRef.current = null;
         return resume();
@@ -1115,6 +1248,7 @@ export function UltronPage() {
       if (NEW_CHAT.test(text)) {
         historyRef.current = [];
         replyRef.current = '';
+        lastAnswerRef.current = '';
         localStorage.setItem(FRESH_KEY, String(Date.now() / 1000));
         say({ role: 'ultron', text: 'Fresh start.' });
         abortRef.current = null;
@@ -1126,7 +1260,7 @@ export function UltronPage() {
       if (h.length && h[h.length - 1].role === 'user')
         h.push({ role: 'assistant', content: `${replyRef.current.trimEnd()}…` });
       replyRef.current = '';
-      historyRef.current.push({ role: 'user', content: text });
+      historyRef.current.push({ role: 'user', content: modelText });
       // A worked example pins the persona harder than the system prompt alone:
       // Nemotron otherwise falls back to "I'm a model trained by NVIDIA".
       const persona = [
@@ -1134,10 +1268,15 @@ export function UltronPage() {
         { role: 'assistant', content: `I am Dexter, ${s.callMe || 'sir'}, an Artificial Intelligence created by your creator.` },
       ];
       // Away from the PC the phone looks things up itself; linked, the PC's brain does.
-      const looked = onPhone() && !isSynced() ? (visionRef.current ? '' : HANDS_NOTE) + memoryNote() + (await facts(text, abort.signal)) : '';
+      const looked = onPhone() && !isSynced() ? (visionRef.current ? '' : HANDS_NOTE) + memoryNote() + (await facts(modelText, abort.signal)) : '';
       if (runId !== runIdRef.current) return;
-      const language = replyIn(text, s.lang);
-      const messages = [{ role: 'system', content: systemPrompt(s) + looked + language }, ...persona, ...historyRef.current.slice(-HISTORY_LIMIT)];
+      const useVoice = onPhone() && s.lang !== 'pt-BR';
+      const language = useVoice ? '' : replyIn(modelText, s.lang);
+      const messages = [
+        { role: 'system', content: systemPrompt(s, false, useVoice ? turnVoice : undefined) + looked + language },
+        ...persona,
+        ...historyRef.current.slice(-HISTORY_LIMIT),
+      ];
 
       // Sentences are voiced as soon as they complete, in order, so speech
       // starts long before the whole reply has been generated.
@@ -1147,7 +1286,7 @@ export function UltronPage() {
       // Android's TTS queues utterances itself: send every finished sentence at once,
       // in order, so the next starts as soon as the previous ends without a bridge trip.
       const queue = onPhone() && engine === 'browser'
-        ? new SentenceQueue((clean) => playBrowser(clean, runId), () => runId === runIdRef.current)
+        ? new SentenceQueue((clean) => playBrowser(clean, runId, turnVoice), () => runId === runIdRef.current)
         : null;
       const speak = (sentence: string) => {
         const clean = cleanForSpeech(sentence, s.creator);
@@ -1161,9 +1300,19 @@ export function UltronPage() {
         }
         const audio =
           engine === 'kokoro'
-            ? synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal }).catch(() => null)
+            ? synthesizeSpeech(clean, {
+                voiceId: onPhone() ? kokoroVoiceFor(turnVoice, s.kokoroVoice, clean) : s.kokoroVoice,
+                speed: s.rate,
+                signal: abort.signal,
+              }).catch(() => null)
             : engine === 'ultron'
-              ? ultronSpeech(clean, abort.signal).catch(() => null)
+              ? ultronSpeech(
+                  clean,
+                  abort.signal,
+                  onPhone()
+                    ? { lang: speechLanguage(turnVoice, clean), male: turnVoice.gender === 'male' }
+                    : undefined,
+                ).catch(() => null)
               : null;
         playing = playing.then(async () => {
           if (runId !== runIdRef.current) return;
@@ -1171,7 +1320,7 @@ export function UltronPage() {
           if (runId !== runIdRef.current) return;
           if (phaseRef.current !== 'speaking') go('speaking');
           if (engine !== 'browser' && blob) await playKokoro(blob, runId);
-          else await playBrowser(clean, runId);
+          else await playBrowser(clean, runId, turnVoice);
         });
       };
 
@@ -1188,7 +1337,8 @@ export function UltronPage() {
         historyRef.current.pop(); // nobody answered this question
         say({ role: 'ultron', text: blind });
         go('speaking');
-        await playBrowser(blind, runId);
+        await playBrowser(blind, runId, turnVoice);
+        endOneShot();
         if (runId !== runIdRef.current) return;
         abortRef.current = null;
         return resume();
@@ -1215,6 +1365,7 @@ export function UltronPage() {
       if (!isSynced() && !alone.length) {
         historyRef.current.pop();
         say({ role: 'system', text: 'I need a brain first: link your PC, add a free AI key, or use Gemma on this phone.' });
+        endOneShot();
         setSetup('start');
         abortRef.current = null;
         return resume();
@@ -1236,6 +1387,7 @@ export function UltronPage() {
         const shown = cleanForSpeech(onPhone() ? full.replace(/\[[^\]]*$/, '') : full, s.creator);
         spokenRef.current = shown;
         replyRef.current = cleanForSpeech(full);
+        if (full.trim()) lastAnswerRef.current = replyRef.current;
         setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: shown }]);
         let m: RegExpMatchArray | null;
         while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
@@ -1329,7 +1481,9 @@ export function UltronPage() {
         setLocal(route.name === 'Gemma');
         try {
           // Gemma gets the short rules and no worked example: every word costs it time.
-          const asked = route.name === 'Gemma' ? [{ role: 'system', content: systemPrompt(s, true) + looked + language }, ...historyRef.current.slice(-HISTORY_LIMIT)] : messages;
+          const asked = route.name === 'Gemma'
+            ? [{ role: 'system', content: systemPrompt(s, true, useVoice ? turnVoice : undefined) + looked + language }, ...historyRef.current.slice(-HISTORY_LIMIT)]
+            : messages;
           for await (const delta of answer(route, asked, image, abort.signal)) {
             if (runId !== runIdRef.current) return;
             feed(delta);
@@ -1359,6 +1513,7 @@ export function UltronPage() {
       voiceTimer.mark('turn_complete');
 
       if (runId !== runIdRef.current) return;
+      endOneShot();
       if (full) orbBeat('doneAt');
       orbRef.current.effort = 'easy';
       // History goes back to the cloud, so store it without the creator's name.
@@ -1370,7 +1525,7 @@ export function UltronPage() {
       abortRef.current = null;
       resume();
     },
-    [go, orbBeat, playBrowser, playKokoro, resume, say],
+    [go, orbBeat, playBrowser, playKokoro, playReply, resume, saveVoiceMode, say],
   );
 
   /** Speak a server event (fired reminder, morning brief) without asking the model. */
@@ -1378,14 +1533,16 @@ export function UltronPage() {
     async (text: string) => {
       const runId = ++runIdRef.current;
       const s = settingsRef.current;
+      missingHindiReportedRef.current = false;
       const shown = cleanForSpeech(text, s.creator);
       say({ role: 'ultron', text: shown });
       spokenRef.current = shown;
       go('speaking');
       const engine = isSynced() ? s.engine : 'browser';
+      const mode = onPhone() ? clearOneShot(voiceModeRef.current) : undefined;
       const parts = shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown];
       if (onPhone() && engine === 'browser') {
-        const queue = new SentenceQueue((part) => playBrowser(part, runId), () => runId === runIdRef.current);
+        const queue = new SentenceQueue((part) => playBrowser(part, runId, mode), () => runId === runIdRef.current);
         for (const part of parts) queue.push(part);
         await queue.drain();
       } else {
@@ -1393,10 +1550,17 @@ export function UltronPage() {
           if (runId !== runIdRef.current) return;
           if (engine !== 'browser') {
             const blob = await (engine === 'ultron'
-              ? ultronSpeech(part)
-              : synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate })).catch(() => null);
+              ? ultronSpeech(
+                  part,
+                  undefined,
+                  mode ? { lang: speechLanguage(mode, part), male: mode.gender === 'male' } : undefined,
+                )
+              : synthesizeSpeech(part, {
+                  voiceId: mode ? kokoroVoiceFor(mode, s.kokoroVoice, part) : s.kokoroVoice,
+                  speed: s.rate,
+                })).catch(() => null);
             if (blob) await playKokoro(blob, runId);
-            else await playBrowser(part, runId);
+            else await playBrowser(part, runId, mode);
           } else await playBrowser(part, runId);
         }
       }

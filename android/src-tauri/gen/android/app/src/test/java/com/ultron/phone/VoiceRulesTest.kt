@@ -28,6 +28,21 @@ class VoiceRulesTest {
 
     @Test fun neverAnotherLanguage() = assertNull(VoiceRules.pick(phone, "por", "BRA", true))
 
+    @Test fun unknownGenderIsNotGuessed() {
+        val unnamed = listOf(v("en-US-language", "eng", "USA"), v("en-in-x-xyz-local", "eng", "IND"))
+        assertNull(VoiceRules.pick(unnamed, "eng", "IND", true))
+        assertNull(VoiceRules.pick(unnamed, "eng", "IND", false))
+    }
+
+    @Test fun knowsWhenAUsableLanguageVoiceIsMissing() {
+        assertEquals(true, VoiceRules.hasUsableLanguage(phone, "hin"))
+        assertEquals(false, VoiceRules.hasUsableLanguage(phone, "por"))
+        val uninstalledOffline = listOf(v("hi-in-x-hid-local", "hin", "IND").copy(installed = false))
+        assertEquals(false, VoiceRules.hasUsableLanguage(uninstalledOffline, "hin"))
+        val networkOnly = listOf(v("hi-in-x-hid-network", "hin", "IND", true).copy(installed = false))
+        assertEquals(true, VoiceRules.hasUsableLanguage(networkOnly, "hin"))
+    }
+
     @Test fun namesOfOtherMakers() {
         assertEquals(true, VoiceRules.isMale("en-IN-SMTm00"))
         assertEquals(false, VoiceRules.isMale("en-IN-SMTf00"))

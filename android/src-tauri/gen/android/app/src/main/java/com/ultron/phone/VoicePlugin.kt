@@ -67,7 +67,11 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
         const val LISTEN_TIMEOUT_MS = 20_000L // a recognizer that never answers is cancelled
         const val TTS_READY_TIMEOUT_MS = 5_000L // waiting for TextToSpeech to initialise
         const val SPEAK_TIMEOUT_MS = 30_000L // TTS queue with no onStart/onDone progress
+        const val HINDI_MISSING_MESSAGE =
+            "Hindi voice data is not installed on this phone. Install Hindi in Android text-to-speech settings."
     }
+
+    private enum class VoiceChoice { READY, MISSING_HINDI }
 
     private val main = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
@@ -317,24 +321,46 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
         if (pending === invoke) armWatchdog(invoke)
     }
 
-    /** The voice you chose in Settings. Where the phone has none, its usual one, lowered or raised. */
-    private fun choose(t: TextToSpeech, want: Locale, male: Boolean) {
+    private fun allVoices(t: TextToSpeech): List<Voice> =
+        runCatching { t.voices.orEmpty().filterNotNull() }.getOrDefault(emptyList())
+
+    private fun voiceInfo(v: Voice) = VoiceInfo(
+        v.name, iso(v.locale), land(v.locale), v.quality, v.isNetworkConnectionRequired,
+        TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in v.features.orEmpty()
+    )
+
+    private fun hasUsableLanguage(t: TextToSpeech, locale: Locale): Boolean {
+        val voices = allVoices(t)
+        // Engines that don't list voices still work; trust setLanguage in that case.
+        if (voices.isEmpty()) return true
+        return VoiceRules.hasUsableLanguage(voices.map(::voiceInfo), iso(locale))
+    }
+
+    /**
+     * Select a voice with a known speaker for the requested language and gender.
+     * Android does not expose a voice's gender, so if no known male/female voice exists
+     * we keep the language's default voice at normal pitch instead of guessing by pitch.
+     */
+    private fun choose(t: TextToSpeech, want: Locale, male: Boolean): VoiceChoice {
+        val supported = t.setLanguage(want) >= TextToSpeech.LANG_AVAILABLE
+        if (want.language.equals("hi", ignoreCase = true) && (!supported || !hasUsableLanguage(t, want))) {
+            return VoiceChoice.MISSING_HINDI
+        }
         // Without that language Android silently keeps the last one: English read by a Hindi voice.
-        val locale = if (t.setLanguage(want) >= TextToSpeech.LANG_AVAILABLE) want else Locale.US.also { t.language = it }
+        val locale = if (supported) want else Locale.US.also { t.language = it }
         val key = "$locale $male"
         val voice = chosen[key] ?: find(t, locale, male)?.also { if (!it.isNetworkConnectionRequired) chosen[key] = it }
-        using = voice?.takeIf { t.setVoice(it) == TextToSpeech.SUCCESS }
-        val sex = if (using != null) male else runCatching { t.voice?.name }.getOrNull()?.let { VoiceRules.isMale(it) }
-        t.setPitch(if (sex == male) 1f else if (male) 0.75f else 1.2f)
+        val selected = voice?.takeIf { t.setVoice(it) == TextToSpeech.SUCCESS }
+        if (selected == null) t.setLanguage(locale) // reset any voice left by a failed setVoice to the locale default
+        using = selected
+        t.setPitch(1f)
+        return VoiceChoice.READY
     }
 
     private fun find(t: TextToSpeech, locale: Locale, male: Boolean): Voice? {
-        val all = runCatching { t.voices.orEmpty().filterNotNull() }.getOrDefault(emptyList())
+        val all = allVoices(t)
             .filter { it.name !in broken && (!it.isNetworkConnectionRequired || System.currentTimeMillis() > onlineAgain) }
-        val best = VoiceRules.pick(all.map {
-            VoiceInfo(it.name, iso(it.locale), land(it.locale), it.quality, it.isNetworkConnectionRequired,
-                TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features.orEmpty())
-        }, iso(locale), land(locale), male)
+        val best = VoiceRules.pick(all.map(::voiceInfo), iso(locale), land(locale), male)
         return all.firstOrNull { it.name == best?.name }
     }
 
@@ -346,8 +372,17 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
             // only reconfigure the engine when the voice or rate actually changes.
             val key = "${args.lang} ${args.male}"
             if (configuredKey != key) {
-                choose(t, Locale.forLanguageTag(args.lang), args.male)
-                configuredKey = key
+                when (choose(t, Locale.forLanguageTag(args.lang), args.male)) {
+                    VoiceChoice.MISSING_HINDI -> {
+                        // setLanguage(hi) already ran: force the next English request to reconfigure.
+                        configuredKey = null
+                        using = null
+                        sentences.remove(id)
+                        speaking.remove(id)?.reject(HINDI_MISSING_MESSAGE)
+                        return
+                    }
+                    VoiceChoice.READY -> configuredKey = key
+                }
             }
             val rate = args.rate.coerceIn(0.5f, 2f)
             if (configuredRate != rate) {

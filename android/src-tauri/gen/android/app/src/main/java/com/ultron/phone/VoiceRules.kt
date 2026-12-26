@@ -30,4 +30,8 @@ object VoiceRules {
         voices.filter { it.lang == lang && isMale(it.name) == male && (it.installed || it.network) }
             .sortedBy { it.name }
             .maxWithOrNull(compareBy({ it.country == country }, { !it.network }, { it.quality }))
+
+    /** True when at least one voice for this language can actually speak (downloaded or online). */
+    fun hasUsableLanguage(voices: List<VoiceInfo>, lang: String): Boolean =
+        voices.any { it.lang == lang && (it.installed || it.network) }
 }
