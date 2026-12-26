@@ -99,7 +99,7 @@ const RULES: Rule[] = [
 ];
 
 // Not \W: that also strips Hindi letters and vowel signs.
-const FILLER = /^[^\p{L}\p{M}\p{N}+]*((hey|ok|okay)\s+)?(ultron[\s,.!]+)?((please|can you|could you)\s+)*|([\s,]+(please|ultron|sir))*[^\p{L}\p{M}\p{N}%]*$/giu;
+const FILLER = /^[^\p{L}\p{M}\p{N}+]*((hey|ok|okay)\s+)?((ultron|dexter)[\s,.!]+)?((please|can you|could you)\s+)*|([\s,]+(please|ultron|dexter|sir))*[^\p{L}\p{M}\p{N}%]*$/giu;
 const ON_PHONE = /\s+(on|in) (my |the |this )?(phone|mobile)$/i;
 
 /** The command *said* is, or null when it is for the AI. *linked*: the PC does these, unless you say "on my phone". */

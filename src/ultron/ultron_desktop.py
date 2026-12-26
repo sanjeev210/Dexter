@@ -79,12 +79,12 @@ _STOP = re.compile(
     r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup)\b\W*$", re.I
 )
 # ponytail: speech-to-text spellings of "Ultron"; add more here if it misses you.
-_ULTRON = r"(ultron|ultrons|iron ?tron|iron throne|ultran|ultrin|altron|alltron|all tron|ul tron|ultra on|ultraon|old ron|ultrón)"
+_ULTRON = r"(ultron|ultrons|iron ?tron|iron throne|ultran|ultrin|altron|alltron|all tron|ul tron|ultra on|ultraon|old ron|ultrón|dexter|dexters)"
 _WAKE_PREFIX = re.compile(r"^\W*(hey|hi|he|okay|ok)?\W*" + _ULTRON + r"\b\W*", re.I)
 _WAKE_ANY = re.compile(
     r"\b" + _ULTRON + r"\b", re.I
 )  # detection: "Ultron" anywhere in the burst
-_STT_HINTS = "Ultron, bug bounty, recon, scope, findings, Telegram, Gmail, calendar, reminder, YouTube, Chrome."
+_STT_HINTS = "Dexter, Ultron, bug bounty, recon, scope, findings, Telegram, Gmail, calendar, reminder, YouTube, Chrome."
 _VIRTUAL = re.compile(
     r"virtual|oculus|vad|stereo mix|sound mapper|hands-free|cable|voicemeeter", re.I
 )
@@ -289,8 +289,8 @@ def ensure_services() -> list[str]:
         omni = _omniroute_cmd()
         if omni is None:
             log.warning(
-                "OmniRoute isn't installed and no ULTRON_PROVIDER is set, so Ultron "
-                "answers from the local model only. Run 'Start Ultron.cmd --setup' "
+                "OmniRoute isn't installed and no ULTRON_PROVIDER is set, so Dexter "
+                "answers from the local model only. Run 'Start Dexter.cmd --setup' "
                 "to pick a cloud provider, or install OmniRoute "
                 "(npm install -g omniroute)."
             )
