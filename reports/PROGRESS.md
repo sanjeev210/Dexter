@@ -26,8 +26,8 @@
 | No duplicate final results / stale callback protection | Done (Step 2; not verified on device) |
 | Listen cancel/timeout handling | Done (Step 2; not verified on device) |
 | Instant commands before AI (and test coverage) | Done (Step 3; not verified on device) |
-| Ordered sentence TTS (queueing, cancellation, timeout) | Not started |
-| Full test/typecheck verification after each step | Pending |
+| Ordered sentence TTS (queueing, cancellation, timeout) | Done (Step 4; not verified on device) |
+| Full test/typecheck verification after each step | Done (frontend tests/typecheck/build; Android Gradle not runnable here) |
 | Android device verification | **Not verified** |
 
 ## Environment limitations
@@ -62,4 +62,12 @@
 - Extracted `instantTurn()` (`frontend/src/lib/instant.ts`) with the existing order: taught task > look > routine > memory (standalone only) > deterministic command. It returns a speak result, a Pilot-blocked state, or `null` for the AI route.
 - `UltronPage.tsx` now calls `instantTurn()` before any AI setup and returns immediately after speaking an instant result; camera and Pilot commands remain ahead of it.
 - Tests: added `instant.test.ts` covering precedence, cached-lesson fast path, cold-cache fallback, Pilot gating, linked-memory skip, and command fallback to AI; added `cachedLessons` coverage in `teach.test.ts`. Full suite 56 files / 467 tests passing; `tsc -b` passes.
+- Android behavior remains **not verified** on a device.
+
+### Step 4 — Ordered sentence TTS (queueing, cancellation, timeout)
+
+- Added `SentenceQueue` (`frontend/src/lib/sentenceQueue.ts`) to send each completed sentence to a queueing TTS engine immediately, in order, ignore stale pushes after interruption, isolate per-sentence failures, and let a turn await all queued sentences before finishing.
+- `UltronPage.tsx`: for the Android native browser voice path (`onPhone()` + browser engine) in `respond()` and `announce()`, sentences are enqueued immediately rather than waiting for the previous bridge call to resolve; `drain()` still completes before the turn finishes or listening resumes. Other desktop/PC-voice paths keep their existing sequencing.
+- Kotlin `VoicePlugin`: queues `speak` calls that arrive before `TextToSpeech` initialises (5 s readiness timeout, flushed in order on init), caches the configured voice/rate so queued utterances are not reconfigured mid-speech, resets a 30 s TTS progress watchdog on enqueue/`onStart`/`onDone`/`onError` so queued sentences do not time out behind earlier speech, and cancels/resolves pending and active utterances on `stop()`/`onDestroy()`.
+- Tests: added `sentenceQueue.test.ts` covering immediate ordered enqueue, stale-turn ignore, rejected/synchronous failure isolation, drain/reuse; full suite 57 files / 472 tests passing; `tsc -b` passes; `vite build` completes (`✓ built in 2.02s`, process wrapper timed out after completion in Termux as before). `frontend/tsconfig.tsbuildinfo` reverted.
 - Android behavior remains **not verified** on a device.

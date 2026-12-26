@@ -34,6 +34,7 @@ import { ErrorReportPanel } from '../components/ErrorReportPanel';
 import type { ErrorReportInput } from '../lib/errorReport';
 import { voiceTimer } from '../lib/voice-metrics';
 import { ListenGuard } from '../lib/listenGuard';
+import { SentenceQueue } from '../lib/sentenceQueue';
 
 /**
  * Ultron voice mode — a holographic HUD around a reactive core.
@@ -1143,10 +1144,21 @@ export function UltronPage() {
       let playing: Promise<void> = Promise.resolve();
       // Phone away from the PC: no PC voice, so Android's own (playBrowser -> native).
       const engine = isSynced() ? s.engine : 'browser';
+      // Android's TTS queues utterances itself: send every finished sentence at once,
+      // in order, so the next starts as soon as the previous ends without a bridge trip.
+      const queue = onPhone() && engine === 'browser'
+        ? new SentenceQueue((clean) => playBrowser(clean, runId), () => runId === runIdRef.current)
+        : null;
       const speak = (sentence: string) => {
         const clean = cleanForSpeech(sentence, s.creator);
         if (!/[a-z0-9\u0900-\u097f]/i.test(clean)) return; // Hindi-only sentences are speech too
         voiceTimer.mark('first_tts_enqueue');
+        if (queue) {
+          if (runId !== runIdRef.current) return;
+          if (phaseRef.current !== 'speaking') go('speaking');
+          queue.push(clean);
+          return;
+        }
         const audio =
           engine === 'kokoro'
             ? synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal }).catch(() => null)
@@ -1343,6 +1355,7 @@ export function UltronPage() {
       }
       speak(pending);
       await playing;
+      if (queue) await queue.drain();
       voiceTimer.mark('turn_complete');
 
       if (runId !== runIdRef.current) return;
@@ -1369,16 +1382,25 @@ export function UltronPage() {
       say({ role: 'ultron', text: shown });
       spokenRef.current = shown;
       go('speaking');
-      for (const part of shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown]) {
-        if (runId !== runIdRef.current) return;
-        if (s.engine !== 'browser') {
-          const blob = await (s.engine === 'ultron'
-            ? ultronSpeech(part)
-            : synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate })).catch(() => null);
-          if (blob) await playKokoro(blob, runId);
-          else await playBrowser(part, runId);
-        } else await playBrowser(part, runId);
+      const engine = isSynced() ? s.engine : 'browser';
+      const parts = shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown];
+      if (onPhone() && engine === 'browser') {
+        const queue = new SentenceQueue((part) => playBrowser(part, runId), () => runId === runIdRef.current);
+        for (const part of parts) queue.push(part);
+        await queue.drain();
+      } else {
+        for (const part of parts) {
+          if (runId !== runIdRef.current) return;
+          if (engine !== 'browser') {
+            const blob = await (engine === 'ultron'
+              ? ultronSpeech(part)
+              : synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate })).catch(() => null);
+            if (blob) await playKokoro(blob, runId);
+            else await playBrowser(part, runId);
+          } else await playBrowser(part, runId);
+        }
       }
+      if (runId !== runIdRef.current) return;
       markSpoke();
       if (runId === runIdRef.current) resume();
     },
