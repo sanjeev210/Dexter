@@ -23,8 +23,8 @@
 | Item | Status |
 |---|---|
 | Partial speech results end-to-end | Done (Step 1; not verified on device) |
-| No duplicate final results / stale callback protection | Not started |
-| Listen cancel/timeout handling | Not started |
+| No duplicate final results / stale callback protection | Done (Step 2; not verified on device) |
+| Listen cancel/timeout handling | Done (Step 2; not verified on device) |
 | Instant commands before AI (and test coverage) | Not started |
 | Ordered sentence TTS (queueing, cancellation, timeout) | Not started |
 | Full test/typecheck verification after each step | Pending |
@@ -45,4 +45,13 @@
 - Frontend `phone.ts`: added `onVoicePartial(handler)` returning an unsubscribe that unregisters the listener and ignores late payloads.
 - `UltronPage.tsx`: subscribes on Android, updates the live transcript only while phone ears are on and phase is `listening`, and clears it on listen start, final/empty result, error, interrupt, stop, and mic stop.
 - Tests: added `frontend/src/lib/phone.voice.test.ts`; full suite 54 files / 453 tests passing; `tsc -b && vite build` passes.
+- Android behavior remains **not verified** on a device.
+
+### Step 2 — Listen lifecycle, duplicate finals, cancel/timeout
+
+- Added `ListenGuard` (`frontend/src/lib/listenGuard.ts`): one listen in flight at a time, cycle token makes stopped/replaced listens stale, and a stale final can never clear or replace a newer listen.
+- `UltronPage.tsx`: Android `resume()` uses `ListenGuard`, re-checks the active cycle/mic/phase after `checkNoAudio()`, and cancels the guard on interrupt, stop, mic stop, core toggle-off, and leaving the listening phase.
+- `phone.ts`: `listenOnce()` now has a 20 s timeout that calls `stopNative()` to cancel the native recognizer and resolves `''` so listening can restart.
+- Kotlin `VoicePlugin`: added a 20 s listen watchdog (cleared on answer/fail/stop/destroy), guarded `onResults` against stale invoke/recognizer callbacks, and reused the main-thread handler for disconnect retries.
+- Tests: added `listenGuard.test.ts` and `listenOnce` timeout tests in `phone.voice.test.ts`; full suite 55 files / 458 tests passing; `tsc -b` passes and `vite build` completes.
 - Android behavior remains **not verified** on a device.

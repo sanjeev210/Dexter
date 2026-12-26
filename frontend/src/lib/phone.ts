@@ -178,10 +178,23 @@ export async function onVoicePartial(handler: (text: string) => void): Promise<(
   };
 }
 
-/** Listen for one sentence. Resolves '' on silence or no match. */
-export async function listenOnce(lang: string): Promise<string> {
-  const r = await invoke<{ text?: string }>('plugin:ultronvoice|listen', { lang });
-  return r?.text ?? '';
+export const LISTEN_TIMEOUT_MS = 20000;
+
+/** Listen for one sentence. Resolves '' on silence, no match, or timeout. */
+export async function listenOnce(lang: string, timeoutMs = LISTEN_TIMEOUT_MS): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<{ text?: string }>((resolve) => {
+    timer = setTimeout(() => {
+      stopNative(); // cancel the native recognizer so it can listen again
+      resolve({ text: '' });
+    }, timeoutMs);
+  });
+  try {
+    const r = await Promise.race([invoke<{ text?: string }>('plugin:ultronvoice|listen', { lang }), timeout]);
+    return r?.text ?? '';
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export async function speakNative(text: string, lang: string, male: boolean, rate: number): Promise<void> {

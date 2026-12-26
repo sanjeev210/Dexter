@@ -63,8 +63,14 @@ class QrArgs {
     permissions = [Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = "microphone")]
 )
 class VoicePlugin(private val activity: Activity) : Plugin(activity) {
+    private companion object {
+        const val LISTEN_TIMEOUT_MS = 20_000L // a recognizer that never answers is cancelled
+    }
+
+    private val main = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var pending: Invoke? = null // the listen call still waiting for a sentence
+    private var watchdog: Runnable? = null // resolves a listen the recognizer never answers
     private var disconnects = 0 // error 11s in a row, without a sentence in between
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -123,6 +129,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
     private fun answer(invoke: Invoke?, text: String) {
         if (invoke == null || pending !== invoke) return
         pending = null
+        clearWatchdog()
         disconnects = 0
         val out = JSObject()
         out.put("text", text)
@@ -132,7 +139,25 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
     private fun fail(invoke: Invoke, error: Int) {
         if (pending !== invoke) return
         pending = null
+        clearWatchdog()
         invoke.reject(if (error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED) "Your phone's speech service isn't answering. Tap the core to try again." else "Speech recognizer error $error")
+    }
+
+    private fun armWatchdog(invoke: Invoke) {
+        clearWatchdog()
+        val task = Runnable {
+            if (pending === invoke) {
+                recognizer?.cancel()
+                answer(invoke, "")
+            }
+        }
+        watchdog = task
+        main.postDelayed(task, LISTEN_TIMEOUT_MS)
+    }
+
+    private fun clearWatchdog() {
+        watchdog?.let { main.removeCallbacks(it) }
+        watchdog = null
     }
 
     // One recognizer, reused. Destroying and re-binding it for every sentence makes some
@@ -143,6 +168,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
         var lastPartial = ""
         r.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle) {
+                if (pending !== invoke || recognizer !== r) return
                 answer(invoke, results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: "")
             }
             override fun onError(error: Int) {
@@ -159,7 +185,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
                         recognizer?.destroy()
                         recognizer = null
                         if (++disconnects <= 3) {
-                            Handler(Looper.getMainLooper()).postDelayed({ begin(invoke, lang) }, 1_000L * disconnects)
+                            main.postDelayed({ begin(invoke, lang) }, 1_000L * disconnects)
                         } else {
                             disconnects = 0
                             fail(invoke, error)
@@ -192,6 +218,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
             // Android 13 and newer: words of ours it otherwise hears wrong ("orb mode" became "OB mode")
             putStringArrayListExtra("android.speech.extra.BIASING_STRINGS", arrayListOf("Dexter", "orb mode", "humanoid mode", "Pilot"))
         })
+        if (pending === invoke) armWatchdog(invoke)
     }
 
     /** The voice you chose in Settings. Where the phone has none, its usual one, lowered or raised. */
@@ -261,6 +288,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun stop(invoke: Invoke) {
         activity.runOnUiThread {
+            clearWatchdog()
             recognizer?.cancel()
             answer(pending, "") // the page stops waiting too
         }
@@ -288,6 +316,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     override fun onDestroy() {
+        clearWatchdog()
         recognizer?.destroy()
         tts?.shutdown()
         super.onDestroy()

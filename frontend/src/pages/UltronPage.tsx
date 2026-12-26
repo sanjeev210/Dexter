@@ -34,6 +34,7 @@ import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type BrainErr
 import { ErrorReportPanel } from '../components/ErrorReportPanel';
 import type { ErrorReportInput } from '../lib/errorReport';
 import { voiceTimer } from '../lib/voice-metrics';
+import { ListenGuard } from '../lib/listenGuard';
 
 /**
  * Ultron voice mode — a holographic HUD around a reactive core.
@@ -600,6 +601,7 @@ export function UltronPage() {
   const ctxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const phoneEarsRef = useRef(false); // Android: mic on (the phone's own recognizer)
+  const listenGuardRef = useRef(new ListenGuard()); // Android: one listen at a time, stale results ignored
   const resumeRef = useRef<() => void>(() => {});
   const micAnalyserRef = useRef<AnalyserNode | null>(null);
   const pcmRef = useRef<Ring | null>(null); // the last 20 s of mic audio, for the voice check
@@ -705,6 +707,7 @@ export function UltronPage() {
   });
 
   const go = useCallback((p: Phase) => {
+    if (p !== 'listening') listenGuardRef.current.cancel();
     phaseRef.current = p;
     setPhase(p);
   }, []);
@@ -933,26 +936,35 @@ export function UltronPage() {
   const resume = useCallback(() => {
     if (onPhone()) {
       // Android: the phone's recognizer, one sentence at a time, while the mic is on.
+      if (!phoneEarsRef.current) {
+        setHeardLive('');
+        return go('idle');
+      }
+      const cycle = listenGuardRef.current.start();
+      if (cycle === null) return; // a listen is already in flight
       setHeardLive('');
-      if (!phoneEarsRef.current) return go('idle');
       go('listening');
       voiceTimer.start();
       // Fetch taught-task names while the user is speaking, not after recognition ends.
       void lessons();
+      const active = () => listenGuardRef.current.current(cycle) && phoneEarsRef.current && phaseRef.current === 'listening';
       void listenOnce(settingsRef.current.lang).then(
         (said) => {
           voiceTimer.mark('transcript_final');
+          if (!listenGuardRef.current.finish(cycle)) return; // stopped, replaced or stale
           setHeardLive('');
-          if (!phoneEarsRef.current || phaseRef.current !== 'listening') return;
+          if (!active()) return;
           if (!said) return resumeRef.current();
           // The phone's recognizer gives no audio to check: refused while a yes is pending (#81).
           void checkNoAudio().then((v) => {
+            if (!active()) return; // stopped or replaced while the check was pending
             if (v.owner) return heardRef.current(said);
             setLog((l) => [...l, { role: 'system', text: ignoredNote(said, v) }]);
             resumeRef.current();
           });
         },
         (e) => {
+          if (!listenGuardRef.current.finish(cycle)) return;
           setHeardLive('');
           phoneEarsRef.current = false;
           go('idle');
@@ -1012,6 +1024,7 @@ export function UltronPage() {
 
   const interrupt = useCallback(() => {
     runIdRef.current++;
+    listenGuardRef.current.cancel();
     setHeardLive('');
     orbRef.current.tools = 0;
     orbRef.current.effort = 'easy';
@@ -1523,6 +1536,7 @@ export function UltronPage() {
   }, [orbBeat, resume, say]);
 
   const stopMic = useCallback(() => {
+    listenGuardRef.current.cancel();
     setHeardLive('');
     void stopRecorder();
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -1551,6 +1565,7 @@ export function UltronPage() {
     } else if (onPhone()) {
       phoneEarsRef.current = !phoneEarsRef.current;
       if (!phoneEarsRef.current) {
+        listenGuardRef.current.cancel();
         setHeardLive('');
         stopNative();
       }
