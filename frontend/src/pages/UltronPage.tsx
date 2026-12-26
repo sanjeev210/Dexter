@@ -916,6 +916,8 @@ export function UltronPage() {
       if (!phoneEarsRef.current) return go('idle');
       go('listening');
       voiceTimer.start();
+      // Fetch taught-task names while the user is speaking, not after recognition ends.
+      void lessons();
       void listenOnce(settingsRef.current.lang).then(
         (said) => {
           voiceTimer.mark('transcript_final');
