@@ -150,7 +150,7 @@ You need **Windows 10/11**, [uv](https://docs.astral.sh/uv/getting-started/insta
 
 ```bash
 git clone https://github.com/sanjeev210/Dexter.git
-cd OpenDexter
+cd Dexter
 uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser
 cd frontend && npx -y npm@11.19.0 install && cd ..
 ```
@@ -227,7 +227,7 @@ Full write-up: [SECURITY-ASSESSMENT.md](SECURITY-ASSESSMENT.md). Found a vulnera
 
 ```bash
 git clone https://github.com/sanjeev210/Dexter.git
-cd OpenDexter
+cd Dexter
 uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser --group desktop-native
 cd frontend && npx -y npm@11.19.0 install && cd ..
 ```
