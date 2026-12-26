@@ -124,6 +124,8 @@ case "$ARCHIVE_TYPE" in
         fi
         ;;
     zip)
+        mv "$ARCHIVE_FILE" "$ARCHIVE_FILE.zip"
+        ARCHIVE_FILE="$ARCHIVE_FILE.zip"
         if command -v unzip &>/dev/null; then
             unzip -q "$ARCHIVE_FILE" -d "$OLLAMA_TMP_DIR"
         elif command -v powershell.exe &>/dev/null && command -v cygpath &>/dev/null; then
@@ -174,7 +176,7 @@ if [ "$TARGET" = "aarch64-pc-windows-msvc" ]; then
     mkdir -p "$RUNTIME_DIR"
     for resource in "$OLLAMA_TMP_DIR"/*; do
         case "$(basename "$resource")" in
-            ollama.exe|ollama-archive) continue ;;
+            ollama.exe|ollama-archive.zip) continue ;;
         esac
         cp -R "$resource" "$RUNTIME_DIR/"
     done
