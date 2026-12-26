@@ -140,6 +140,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
     private fun begin(invoke: Invoke, lang: String) {
         if (pending !== invoke) return // stopped or replaced while waiting to retry
         val r = recognizer ?: SpeechRecognizer.createSpeechRecognizer(activity).also { recognizer = it }
+        var lastPartial = ""
         r.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle) {
                 answer(invoke, results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: "")
@@ -172,13 +173,22 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
-            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onPartialResults(partialResults: Bundle?) {
+                if (pending !== invoke || recognizer !== r) return
+                val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()?.trim().orEmpty()
+                if (text.isEmpty() || text == lastPartial) return
+                lastPartial = text
+                val out = JSObject()
+                out.put("text", text)
+                trigger("partial", out)
+            }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
         r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             // Android 13 and newer: words of ours it otherwise hears wrong ("orb mode" became "OB mode")
             putStringArrayListExtra("android.speech.extra.BIASING_STRINGS", arrayListOf("Dexter", "orb mode", "humanoid mode", "Pilot"))
         })

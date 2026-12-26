@@ -3,7 +3,7 @@ import type React from 'react';
 import { useNavigate } from 'react-router';
 import { ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio } from '../lib/api';
-import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, lookCommand, onPhone, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
+import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, lookCommand, onPhone, onVoicePartial, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isHindi, replyIn } from '../lib/language';
 import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
@@ -909,10 +909,31 @@ export function UltronPage() {
   const startRecognitionRef = useRef(startRecognition);
   startRecognitionRef.current = startRecognition;
 
+  // Android: show the phone recognizer's partial words while the mic is on.
+  useEffect(() => {
+    if (!onPhone()) return;
+    let dead = false;
+    let off: (() => void) | undefined;
+    void onVoicePartial((text) => {
+      if (!phoneEarsRef.current || phaseRef.current !== 'listening') return;
+      setHeardLive(text);
+    })
+      .then((unsubscribe) => {
+        if (dead) unsubscribe();
+        else off = unsubscribe;
+      })
+      .catch(() => undefined);
+    return () => {
+      dead = true;
+      off?.();
+    };
+  }, []);
+
   /** Back to listening if the mic is live, else standby. */
   const resume = useCallback(() => {
     if (onPhone()) {
       // Android: the phone's recognizer, one sentence at a time, while the mic is on.
+      setHeardLive('');
       if (!phoneEarsRef.current) return go('idle');
       go('listening');
       voiceTimer.start();
@@ -921,6 +942,7 @@ export function UltronPage() {
       void listenOnce(settingsRef.current.lang).then(
         (said) => {
           voiceTimer.mark('transcript_final');
+          setHeardLive('');
           if (!phoneEarsRef.current || phaseRef.current !== 'listening') return;
           if (!said) return resumeRef.current();
           // The phone's recognizer gives no audio to check: refused while a yes is pending (#81).
@@ -931,6 +953,7 @@ export function UltronPage() {
           });
         },
         (e) => {
+          setHeardLive('');
           phoneEarsRef.current = false;
           go('idle');
           setLog((l) => [...l, { role: 'system', text: `Microphone: ${(e as Error)?.message ?? e}` }]);
@@ -989,6 +1012,7 @@ export function UltronPage() {
 
   const interrupt = useCallback(() => {
     runIdRef.current++;
+    setHeardLive('');
     orbRef.current.tools = 0;
     orbRef.current.effort = 'easy';
     markSpoke(); // keep filtering echo of the cut-off reply
@@ -1499,6 +1523,7 @@ export function UltronPage() {
   }, [orbBeat, resume, say]);
 
   const stopMic = useCallback(() => {
+    setHeardLive('');
     void stopRecorder();
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
@@ -1525,7 +1550,10 @@ export function UltronPage() {
       resume();
     } else if (onPhone()) {
       phoneEarsRef.current = !phoneEarsRef.current;
-      if (!phoneEarsRef.current) stopNative();
+      if (!phoneEarsRef.current) {
+        setHeardLive('');
+        stopNative();
+      }
       resume();
     } else if (streamRef.current) stopMic();
     else void startMic();

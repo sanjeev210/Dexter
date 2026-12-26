@@ -10,7 +10,7 @@
  * On the PC (browser HUD or desktop app) none of this applies: hub() is '' and
  * every call stays same-origin, exactly as before.
  */
-import { invoke } from '@tauri-apps/api/core';
+import { addPluginListener, invoke } from '@tauri-apps/api/core';
 import { authHeaders, isTauri } from './api';
 import { copyPcKeys, type Paid, type Provider } from './brain';
 import { parseTailnetAddress } from './qr';
@@ -163,6 +163,20 @@ export async function fetchHistory(limit = 30): Promise<HistoryEntry[]> {
 // ------------------------------------------------- Android speech in and out
 // Android's WebView has no Web Speech API, so the app's VoicePlugin (Kotlin)
 // uses the phone's own recognizer and text-to-speech.
+
+/** Live partial transcript while Android is still listening. Returns an unsubscribe function. */
+export async function onVoicePartial(handler: (text: string) => void): Promise<() => void> {
+  let active = true;
+  const listener = await addPluginListener<{ text?: unknown }>('ultronvoice', 'partial', (payload) => {
+    if (!active) return;
+    const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
+    if (text) handler(text);
+  });
+  return () => {
+    active = false;
+    void listener.unregister().catch(() => undefined);
+  };
+}
 
 /** Listen for one sentence. Resolves '' on silence or no match. */
 export async function listenOnce(lang: string): Promise<string> {
