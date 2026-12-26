@@ -17,7 +17,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   },
 }));
 
-import { LISTEN_TIMEOUT_MS, listenOnce, onVoicePartial } from './phone';
+import { downloadPiper, LISTEN_TIMEOUT_MS, listenOnce, onPiperProgress, onVoicePartial, piperStatus } from './phone';
 
 let unregister: ReturnType<typeof vi.fn<() => Promise<void>>>;
 
@@ -51,6 +51,50 @@ describe('onVoicePartial', () => {
     expect(unregister).toHaveBeenCalledTimes(1);
     cb({ text: 'late words' });
     expect(heard).toEqual(['open the']);
+  });
+});
+
+describe('onPiperProgress', () => {
+  it('forwards only valid Piper progress payloads and unregisters', async () => {
+    const events: unknown[] = [];
+    const off = await onPiperProgress((p) => events.push(p));
+
+    expect(native.listeners).toHaveLength(1);
+    expect(native.listeners[0]).toMatchObject({ plugin: 'ultronvoice', event: 'piperProgress' });
+
+    const cb = native.listeners[0].cb;
+    cb({ language: 'en', phase: 'download', percent: 5 });
+    cb({ language: 'hi', phase: 'ready' });
+    cb({ language: 'fr', phase: 'download' });
+    cb(null);
+    expect(events).toEqual([
+      { language: 'en', phase: 'download', percent: 5 },
+      { language: 'hi', phase: 'ready' },
+    ]);
+
+    off();
+    expect(unregister).toHaveBeenCalledTimes(1);
+    cb({ language: 'en', phase: 'ready' });
+    expect(events).toHaveLength(2);
+  });
+
+  it('asks the plugin for offline voice status', async () => {
+    const calls: string[] = [];
+    native.invoke = async (cmd) => {
+      calls.push(cmd);
+      return { en: { installed: true }, hi: { installed: false } };
+    };
+    await expect(piperStatus()).resolves.toEqual({ en: { installed: true }, hi: { installed: false } });
+    expect(calls).toEqual(['plugin:ultronvoice|piperStatus']);
+  });
+
+  it('asks the plugin to download a chosen offline voice', async () => {
+    const calls: Array<{ cmd: string; args: unknown }> = [];
+    native.invoke = async (cmd, args) => {
+      calls.push({ cmd, args });
+    };
+    await downloadPiper('hi');
+    expect(calls).toEqual([{ cmd: 'plugin:ultronvoice|downloadPiper', args: { lang: 'hi' } }]);
   });
 });
 

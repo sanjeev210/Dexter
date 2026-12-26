@@ -3,7 +3,8 @@ import type React from 'react';
 import { useNavigate } from 'react-router';
 import { ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio } from '../lib/api';
-import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, onPhone, onVoicePartial, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
+import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, onPhone, onPiperProgress, onVoicePartial, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
+import { piperProgressText } from '../lib/piper';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isHindi, replyIn } from '../lib/language';
 import { applyVoiceCommand, clearOneShot, explainHindiPrompt, HINDI_VOICE_MISSING_MESSAGE, isHindiVoiceMissing, kokoroVoiceFor, nativeLocale, parseVoiceCommand, restoreVoiceMode, speechLanguage, voiceCommandReply, voiceLanguageInstruction, voiceStorageKey, type VoiceMode } from '../lib/voiceMode';
@@ -657,6 +658,7 @@ export function UltronPage() {
   const netErrRef = useRef(0); // consecutive "network" errors from the recognizer
   const bargeRef = useRef<() => void>(() => {}); // stop speaking + listen (set below)
   const missingHindiReportedRef = useRef(false);
+  const piperNoteRef = useRef<string | null>(null); // the live system line shown while a Piper voice downloads
   const lastAnswerRef = useRef(''); // last answer, so "explain in Hindi" can simplify it
   const [awakeUntil, setAwakeUntil] = useState(0);
   const [heardLive, setHeardLive] = useState('');
@@ -948,6 +950,35 @@ export function UltronPage() {
   }, [isEcho, stripEcho, startRecorder]);
   const startRecognitionRef = useRef(startRecognition);
   startRecognitionRef.current = startRecognition;
+
+  // Android: offline Piper voices download on first use. Keep one system line updated with progress.
+  useEffect(() => {
+    if (!onPhone()) return;
+    let dead = false;
+    let off: (() => void) | undefined;
+    void onPiperProgress((progress) => {
+      const text = piperProgressText(progress);
+      const live = progress.phase === 'download' || progress.phase === 'extract';
+      const previous = piperNoteRef.current;
+      setLog((l) => {
+        const last = l[l.length - 1];
+        if (previous !== null && last?.role === 'system' && last.text === previous) {
+          return [...l.slice(0, -1), { role: 'system', text }];
+        }
+        return [...l.slice(-60), { role: 'system', text }];
+      });
+      piperNoteRef.current = live ? text : null;
+    })
+      .then((unsubscribe) => {
+        if (dead) unsubscribe();
+        else off = unsubscribe;
+      })
+      .catch(() => undefined);
+    return () => {
+      dead = true;
+      off?.();
+    };
+  }, []);
 
   // Android: show the phone recognizer's partial words while the mic is on.
   useEffect(() => {

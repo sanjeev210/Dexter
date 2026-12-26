@@ -6,8 +6,11 @@ The Dexter HUD on your phone. It runs in two modes and switches by itself:
   brain and tools, its Dexter voice, and the same chat history as the PC.
 - **Standalone**: away from the PC, the phone answers with free cloud keys (copied from
   your PC when you link, or added on the phone) or with Google's Gemma running on the
-  phone itself, and speaks with Android's voice. If one fails, the next one answers. Chats
-  are kept on the phone and added to the PC's history the next time it links.
+  phone itself, and speaks with Android's voice. Male English and Hindi replies use an
+  offline Piper voice that downloads once on first use (about 67 MB per language, with a
+  progress line); if that download or synthesis fails, it falls back to Android's voice.
+  Female voice commands and other languages use Android's voice. If one AI fails, the next
+  one answers. Chats are kept on the phone and added to the PC's history the next time it links.
 
 This is a test version: tested in an Android emulator, and run on real Xiaomi, Honor, Samsung, Motorola and Pixel phones. Download the APK from
 [Releases](https://github.com/codeWithNitish01/OpenUltron/releases), or see Build.
