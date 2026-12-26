@@ -5,9 +5,36 @@ import { errorText } from './brain';
 export type Lesson = { name: string; steps: string[] };
 export type Task = { do: 'learn' | 'replay' | 'unlearn'; name: string } | { do: 'list' };
 
-export const lessons = (): Promise<Lesson[]> =>
-  invoke<{ lessons: Lesson[] }>('plugin:ultronpilot|lessons').then((r) => r.lessons, () => []);
-export const unlearn = (name: string) => invoke('plugin:ultronpilot|unlearn', { name }).catch(() => undefined);
+let cachedLessons: Lesson[] | null = null;
+let lessonsRequest: Promise<Lesson[]> | null = null;
+
+/** Invalidate after a task is taught/removed; the list is otherwise stable for this app session. */
+export function invalidateLessons(): void {
+  cachedLessons = null;
+  lessonsRequest = null;
+}
+
+/** Cache the native lookup so it can be prefetched while Android is still listening. */
+export function lessons(): Promise<Lesson[]> {
+  if (cachedLessons) return Promise.resolve(cachedLessons);
+  if (lessonsRequest) return lessonsRequest;
+  const request = invoke<{ lessons: Lesson[] }>('plugin:ultronpilot|lessons')
+    .then((r) => {
+      cachedLessons = Array.isArray(r.lessons) ? r.lessons : [];
+      return cachedLessons;
+    })
+    .catch(() => []);
+  lessonsRequest = request;
+  void request.finally(() => {
+    if (lessonsRequest === request) lessonsRequest = null;
+  });
+  return request;
+}
+
+export const unlearn = (name: string) =>
+  invoke('plugin:ultronpilot|unlearn', { name })
+    .then(() => invalidateLessons())
+    .catch(() => undefined);
 
 const CALL = /^[^\p{L}\p{M}\p{N}]*((hey|ok|okay)\s+)?((ultron|dexter)[\s,.!]+)?((please|can you|could you)\s+)*|([\s,]+(please|ultron|dexter|sir))*[^\p{L}\p{M}\p{N}]*$/giu;
 const plain = (s: string) => s.replace(CALL, '').trim();
@@ -43,7 +70,9 @@ export async function runTask(task: Task, known: Lesson[], signal: AbortSignal):
   const halt = () => void invoke('plugin:ultronpilot|halt').catch(() => undefined);
   signal.addEventListener('abort', halt);
   try {
-    return (await invoke<{ said: string }>(`plugin:ultronpilot|${task.do}`, { name: task.name })).said;
+    const result = await invoke<{ said: string }>(`plugin:ultronpilot|${task.do}`, { name: task.name });
+    if (task.do === 'learn') invalidateLessons();
+    return result.said;
   } catch (e) {
     return errorText(e) === 'off' ? 'Pilot is switched off in Android’s Accessibility settings.' : 'That didn’t work. Please try again.';
   } finally {
