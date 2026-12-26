@@ -33,6 +33,7 @@ import { IN_APP, VisionMode, visionFrame } from '../components/VisionMode';
 import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type BrainErrorDetail, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
 import { ErrorReportPanel } from '../components/ErrorReportPanel';
 import type { ErrorReportInput } from '../lib/errorReport';
+import { voiceTimer } from '../lib/voice-metrics';
 
 /**
  * Ultron voice mode — a holographic HUD around a reactive core.
@@ -914,8 +915,10 @@ export function UltronPage() {
       // Android: the phone's recognizer, one sentence at a time, while the mic is on.
       if (!phoneEarsRef.current) return go('idle');
       go('listening');
+      voiceTimer.start();
       void listenOnce(settingsRef.current.lang).then(
         (said) => {
+          voiceTimer.mark('transcript_final');
           if (!phoneEarsRef.current || phaseRef.current !== 'listening') return;
           if (!said) return resumeRef.current();
           // The phone's recognizer gives no audio to check: refused while a yes is pending (#81).
@@ -1008,6 +1011,7 @@ export function UltronPage() {
   const respond = useCallback(
     async (text: string, spoken = false) => {
       const runId = ++runIdRef.current;
+      voiceTimer.mark('response_handler');
       const abort = new AbortController();
       abortRef.current = abort;
       const s = settingsRef.current;
@@ -1053,6 +1057,7 @@ export function UltronPage() {
         routine ||
         (onPhone() && !isSynced() && memoryCommand(text)) ||
         (command && (await runCommand(command)));
+      voiceTimer.mark('command_decision');
       if (runId !== runIdRef.current) return;
       if (did) {
         say({ role: 'ultron', text: did });
@@ -1105,6 +1110,7 @@ export function UltronPage() {
       // Phone away from the PC: no PC voice, so Android's own (playBrowser -> native).
       const engine = isSynced() ? s.engine : 'browser';
       const speak = (sentence: string) => {
+        voiceTimer.mark('first_tts_enqueue');
         const clean = cleanForSpeech(sentence, s.creator);
         if (!/[a-z0-9\u0900-\u097f]/i.test(clean)) return; // Hindi-only sentences are speech too
         const audio =
@@ -1173,6 +1179,7 @@ export function UltronPage() {
       say({ role: 'ultron', text: '' });
       // Show and voice text as it arrives, one finished sentence at a time.
       const feed = (delta: string) => {
+        voiceTimer.mark('first_token');
         full += delta;
         pending += delta;
         const to = onPhone() ? askedLook(full) : null; // the AI understood a wish for another look
@@ -1302,6 +1309,7 @@ export function UltronPage() {
       }
       speak(pending);
       await playing;
+      voiceTimer.mark('turn_complete');
 
       if (runId !== runIdRef.current) return;
       if (full) orbBeat('doneAt');
