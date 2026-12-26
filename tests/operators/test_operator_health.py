@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from unittest.mock import MagicMock, patch
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+from unittest.mock import MagicMock
 
-import pytest
-
-from ultron.operators.types import OperatorManifest
 from ultron.operators.manager import OperatorManager
+from ultron.operators.types import OperatorManifest
 
 
 class FakeEngine:
@@ -67,11 +65,19 @@ class FakeMemoryBackend:
 class FakeTask:
     """Fake scheduled task for testing."""
 
-    def __init__(self, id: str, prompt: str = "", schedule_type: str = "",
-                 schedule_value: str = "", status: str = "active",
-                 next_run: str = None, last_run: str = None,
-                 agent: str = "operative", tools: str = "",
-                 metadata: Dict[str, Any] = None):
+    def __init__(
+        self,
+        id: str,
+        prompt: str = "",
+        schedule_type: str = "",
+        schedule_value: str = "",
+        status: str = "active",
+        next_run: str = None,
+        last_run: str = None,
+        agent: str = "operative",
+        tools: str = "",
+        metadata: Dict[str, Any] = None,
+    ):
         self.id = id
         self.prompt = prompt
         self.schedule_type = schedule_type
@@ -127,7 +133,9 @@ class FakeScheduler:
         self._paused: set = set()
 
     def create_task(self, **kwargs) -> FakeTask:
-        task_id = kwargs.get("id", f"operator:{kwargs.get('metadata', {}).get('operator_id', 'test')}")
+        task_id = kwargs.get(
+            "id", f"operator:{kwargs.get('metadata', {}).get('operator_id', 'test')}"
+        )
         # Remove id from kwargs since FakeTask takes it as positional
         kwargs_copy = {k: v for k, v in kwargs.items() if k != "id"}
         task = FakeTask(task_id, **kwargs_copy)
@@ -144,7 +152,7 @@ class FakeScheduler:
         return tasks
 
     def cancel_task(self, task_id: str) -> None:
-        """Cancel a task - remove from active tasks but retain cancelled record in store."""
+        """Cancel a task but keep its cancelled record in the store."""
         self._tasks.pop(task_id, None)
         # Retain cancelled status in store so health() can detect it
         if task_id in self._store._tasks:
@@ -196,7 +204,6 @@ class TestOperatorHealth:
 
     def test_healthy_operator_returns_healthy(self):
         """An operator that has recently run should report healthy."""
-        from ultron.operators.manager import OperatorManager
 
         scheduler = FakeScheduler()
         system = _make_system(scheduler=scheduler)
@@ -217,8 +224,7 @@ class TestOperatorHealth:
         assert health["healthy_op"]["status"] == "active"
 
     def test_stalled_operator_detected(self):
-        """An operator that hasn't run within its schedule should be detected as stalled."""
-        from ultron.operators.manager import OperatorManager
+        """An overdue operator should be detected as stalled."""
 
         scheduler = FakeScheduler()
         system = _make_system(scheduler=scheduler)
@@ -243,7 +249,6 @@ class TestOperatorHealth:
 
     def test_health_returns_metrics(self):
         """Health check should include declared metrics."""
-        from ultron.operators.manager import OperatorManager
 
         scheduler = FakeScheduler()
         system = _make_system(scheduler=scheduler)
@@ -265,14 +270,17 @@ class TestOperatorHealth:
 
     def test_health_status_across_operators(self):
         """Health check should return status for all registered operators."""
-        from ultron.operators.manager import OperatorManager
 
         scheduler = FakeScheduler()
         system = _make_system(scheduler=scheduler)
         mgr = OperatorManager(system)
 
-        m1 = OperatorManifest(id="op1", name="Op 1", schedule_type="interval", schedule_value="300")
-        m2 = OperatorManifest(id="op2", name="Op 2", schedule_type="interval", schedule_value="600")
+        m1 = OperatorManifest(
+            id="op1", name="Op 1", schedule_type="interval", schedule_value="300"
+        )
+        m2 = OperatorManifest(
+            id="op2", name="Op 2", schedule_type="interval", schedule_value="600"
+        )
 
         mgr.register(m1)
         mgr.register(m2)
@@ -286,12 +294,16 @@ class TestOperatorHealth:
 
     def test_health_without_scheduler(self):
         """Health check should work even without a scheduler."""
-        from ultron.operators.manager import OperatorManager
 
         system = _make_system(scheduler=None)
         mgr = OperatorManager(system)
 
-        m = OperatorManifest(id="no_sched", name="No Sched", schedule_type="interval", schedule_value="300")
+        m = OperatorManifest(
+            id="no_sched",
+            name="No Sched",
+            schedule_type="interval",
+            schedule_value="300",
+        )
         mgr.register(m)
 
         health = mgr.health()
@@ -301,7 +313,6 @@ class TestOperatorHealth:
 
     def test_health_collects_metrics_via_telemetry(self):
         """Health check should attempt to collect metrics via telemetry aggregator."""
-        from ultron.operators.manager import OperatorManager
 
         scheduler = FakeScheduler()
         system = _make_system(scheduler=scheduler)
@@ -351,13 +362,17 @@ class TestOperatorHeartbeat:
 
     def test_heartbeat_updates_last_run(self):
         """Operator heartbeat should update the last_run timestamp."""
-        from ultron.operators.manager import OperatorManager
 
         scheduler = FakeScheduler()
         system = _make_system(scheduler=scheduler)
         mgr = OperatorManager(system)
 
-        m = OperatorManifest(id="heartbeat_op", name="Heartbeat Op", schedule_type="interval", schedule_value="300")
+        m = OperatorManifest(
+            id="heartbeat_op",
+            name="Heartbeat Op",
+            schedule_type="interval",
+            schedule_value="300",
+        )
         mgr.register(m)
         mgr.activate("heartbeat_op")
 
@@ -370,12 +385,16 @@ class TestOperatorHeartbeat:
 
     def test_heartbeat_without_scheduler(self):
         """Heartbeat should handle missing scheduler gracefully."""
-        from ultron.operators.manager import OperatorManager
 
         system = _make_system(scheduler=None)
         mgr = OperatorManager(system)
 
-        m = OperatorManifest(id="no_sched_hb", name="No Sched HB", schedule_type="interval", schedule_value="300")
+        m = OperatorManifest(
+            id="no_sched_hb",
+            name="No Sched HB",
+            schedule_type="interval",
+            schedule_value="300",
+        )
         mgr.register(m)
 
         # Should not raise - should just log warning
@@ -383,7 +402,6 @@ class TestOperatorHeartbeat:
 
     def test_liveness_probe_stalled_threshold(self):
         """Liveness probe should detect operators stalled beyond threshold."""
-        from ultron.operators.manager import OperatorManager
 
         scheduler = FakeScheduler()
         system = _make_system(scheduler=scheduler)
@@ -407,7 +425,6 @@ class TestOperatorHeartbeat:
 
     def test_liveness_probe_healthy_operator(self):
         """Liveness probe should mark recently-run operators as healthy."""
-        from ultron.operators.manager import OperatorManager
 
         scheduler = FakeScheduler()
         system = _make_system(scheduler=scheduler)
@@ -439,7 +456,7 @@ class TestOperatorStatusCLI:
     """Test the `ultron operators status` CLI command output."""
 
     def test_status_command_format(self):
-        """The `ultron operators status` command should output structured health info."""
+        """`ultron operators status` should output structured health info."""
         from ultron.cli.operators_cmd import status
 
         # Mock system
@@ -451,7 +468,7 @@ class TestOperatorStatusCLI:
         ]
 
         # Just check the function signature and return type
-        pass
+        assert status.name == "status"
 
     def test_status_includes_metrics_when_available(self):
         """Status should include metrics when operators declare them."""
@@ -460,11 +477,17 @@ class TestOperatorStatusCLI:
         system = MagicMock()
         system.operator_manager = MagicMock()
         system.operator_manager.status.return_value = [
-            {"id": "op1", "name": "Op 1", "status": "active", "metrics": {"checks_run": 42}},
+            {
+                "id": "op1",
+                "name": "Op 1",
+                "status": "active",
+                "metrics": {"checks_run": 42},
+            },
         ]
 
         # Verify the status data structure
         statuses = system.operator_manager.status()
+        assert status.name == "status"
         assert len(statuses) == 1
         assert statuses[0]["metrics"] == {"checks_run": 42}
 
@@ -479,13 +502,14 @@ class TestOperatorHealthIntegration:
 
     def test_health_after_activation(self):
         """Health should reflect operator activation state."""
-        from ultron.operators.manager import OperatorManager
 
         scheduler = FakeScheduler()
         system = _make_system(scheduler=scheduler)
         mgr = OperatorManager(system)
 
-        m = OperatorManifest(id="int_op", name="Int Op", schedule_type="interval", schedule_value="300")
+        m = OperatorManifest(
+            id="int_op", name="Int Op", schedule_type="interval", schedule_value="300"
+        )
         mgr.register(m)
 
         # Before activation - registered
@@ -499,13 +523,17 @@ class TestOperatorHealthIntegration:
 
     def test_health_after_deactivation(self):
         """Health should reflect operator deactivation."""
-        from ultron.operators.manager import OperatorManager
 
         scheduler = FakeScheduler()
         system = _make_system(scheduler=scheduler)
         mgr = OperatorManager(system)
 
-        m = OperatorManifest(id="deact_op", name="Deact Op", schedule_type="interval", schedule_value="300")
+        m = OperatorManifest(
+            id="deact_op",
+            name="Deact Op",
+            schedule_type="interval",
+            schedule_value="300",
+        )
         mgr.register(m)
         mgr.activate("deact_op")
 

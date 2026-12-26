@@ -313,7 +313,8 @@ class OperatorManager:
         """Return health status for all registered operators.
 
         For each operator, returns a dict with:
-        - ``status``: ``"active"``, ``"registered"``, ``"paused"``, ``"cancelled"``, or ``"stalled"``
+        - ``status``: ``"active"``, ``"registered"``, ``"paused"``, ``"cancelled"``,
+          or ``"stalled"``
         - ``next_run``: ISO timestamp of next scheduled run (or ``None``)
         - ``last_run``: ISO timestamp of last run (or ``None``)
         - ``days_since_last_run``: Approximate days since last run (or ``None``)
@@ -407,9 +408,10 @@ class OperatorManager:
                             )
 
                             # If stalled beyond schedule, mark as "stalled"
-                            if info["stalled_for_minutes"] > 0 and info[
-                                "status"
-                            ] == "active":
+                            if (
+                                info["stalled_for_minutes"] > 0
+                                and info["status"] == "active"
+                            ):
                                 info["status"] = "stalled"
                         except (ValueError, TypeError):
                             pass
@@ -439,12 +441,20 @@ class OperatorManager:
                             "total_tokens": summary.total_tokens,
                             "total_cost": summary.total_cost,
                             "total_latency": summary.total_latency,
-                            "avg_throughput_tok_per_sec": summary.avg_throughput_tok_per_sec,
+                            "avg_throughput_tok_per_sec": (
+                                summary.avg_throughput_tok_per_sec
+                            ),
                             "avg_gpu_utilization_pct": summary.avg_gpu_utilization_pct,
-                            "avg_energy_per_output_token_joules": summary.avg_energy_per_output_token_joules,
+                            "avg_energy_per_output_token_joules": (
+                                summary.avg_energy_per_output_token_joules
+                            ),
                             "avg_throughput_per_watt": summary.avg_throughput_per_watt,
-                            "total_prefill_energy_joules": summary.total_prefill_energy_joules,
-                            "total_decode_energy_joules": summary.total_decode_energy_joules,
+                            "total_prefill_energy_joules": (
+                                summary.total_prefill_energy_joules
+                            ),
+                            "total_decode_energy_joules": (
+                                summary.total_decode_energy_joules
+                            ),
                             "avg_mean_itl_ms": summary.avg_mean_itl_ms,
                             "avg_median_itl_ms": summary.avg_median_itl_ms,
                             "avg_p95_itl_ms": summary.avg_p95_itl_ms,
