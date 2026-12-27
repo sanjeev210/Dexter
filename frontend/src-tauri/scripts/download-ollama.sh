@@ -124,7 +124,21 @@ case "$ARCHIVE_TYPE" in
         fi
         ;;
     zip)
-        unzip -q "$ARCHIVE_FILE" -d "$OLLAMA_TMP_DIR"
+        mv "$ARCHIVE_FILE" "$ARCHIVE_FILE.zip"
+        ARCHIVE_FILE="$ARCHIVE_FILE.zip"
+        if command -v unzip &>/dev/null; then
+            unzip -q "$ARCHIVE_FILE" -d "$OLLAMA_TMP_DIR"
+        elif command -v powershell.exe &>/dev/null && command -v cygpath &>/dev/null; then
+            # GitHub's Windows runners use Git Bash, but do not guarantee unzip.
+            # Use Windows' built-in Expand-Archive without adding a runner dependency.
+            ARCHIVE_WIN_PATH="$(cygpath -w "$ARCHIVE_FILE")"
+            DEST_WIN_PATH="$(cygpath -w "$OLLAMA_TMP_DIR")"
+            powershell.exe -NoLogo -NoProfile -NonInteractive -Command \
+                "Expand-Archive -LiteralPath '$ARCHIVE_WIN_PATH' -DestinationPath '$DEST_WIN_PATH' -Force"
+        else
+            echo "Cannot extract ZIP: install unzip, or run on Windows with PowerShell and cygpath available."
+            exit 1
+        fi
         ;;
 esac
 
@@ -162,7 +176,7 @@ if [ "$TARGET" = "aarch64-pc-windows-msvc" ]; then
     mkdir -p "$RUNTIME_DIR"
     for resource in "$OLLAMA_TMP_DIR"/*; do
         case "$(basename "$resource")" in
-            ollama.exe|ollama-archive) continue ;;
+            ollama.exe|ollama-archive.zip) continue ;;
         esac
         cp -R "$resource" "$RUNTIME_DIR/"
     done

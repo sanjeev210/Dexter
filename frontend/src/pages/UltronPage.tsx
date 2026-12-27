@@ -3,7 +3,7 @@ import type React from 'react';
 import { useNavigate } from 'react-router';
 import { ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio } from '../lib/api';
-import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, lookCommand, onPhone, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
+import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, onPhone, onVoicePartial, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isHindi, replyIn } from '../lib/language';
 import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
@@ -23,16 +23,18 @@ import { LinkQr, PhoneScan } from '../components/PhoneLink';
 import { PhoneSetup, type SetupStep } from '../components/PhoneSetup';
 import { answer, cloudNames, forgetPcKeys, gemmaState, pcKeys, routes as phoneRoutes, warmGemma, why } from '../lib/brain';
 import { hydrateVault } from '../lib/vault';
-import { parseCommand, runCommand } from '../lib/commands';
-import { routineCommand } from '../lib/routines';
 import { fly, pilotState } from '../lib/pilot';
-import { lessons, parseTask, runTask } from '../lib/teach';
-import { facts, HANDS_NOTE, memoryCommand, memoryNote } from '../lib/skills';
+import { lessons } from '../lib/teach';
+import { facts, HANDS_NOTE, memoryNote } from '../lib/skills';
+import { instantTurn } from '../lib/instant';
 import { PhoneVision } from '../components/PhoneVision';
 import { IN_APP, VisionMode, visionFrame } from '../components/VisionMode';
 import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type BrainErrorDetail, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
 import { ErrorReportPanel } from '../components/ErrorReportPanel';
 import type { ErrorReportInput } from '../lib/errorReport';
+import { voiceTimer } from '../lib/voice-metrics';
+import { ListenGuard } from '../lib/listenGuard';
+import { SentenceQueue } from '../lib/sentenceQueue';
 
 /**
  * Ultron voice mode — a holographic HUD around a reactive core.
@@ -599,6 +601,7 @@ export function UltronPage() {
   const ctxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const phoneEarsRef = useRef(false); // Android: mic on (the phone's own recognizer)
+  const listenGuardRef = useRef(new ListenGuard()); // Android: one listen at a time, stale results ignored
   const resumeRef = useRef<() => void>(() => {});
   const micAnalyserRef = useRef<AnalyserNode | null>(null);
   const pcmRef = useRef<Ring | null>(null); // the last 20 s of mic audio, for the voice check
@@ -704,6 +707,7 @@ export function UltronPage() {
   });
 
   const go = useCallback((p: Phase) => {
+    if (p !== 'listening') listenGuardRef.current.cancel();
     phaseRef.current = p;
     setPhase(p);
   }, []);
@@ -908,24 +912,60 @@ export function UltronPage() {
   const startRecognitionRef = useRef(startRecognition);
   startRecognitionRef.current = startRecognition;
 
+  // Android: show the phone recognizer's partial words while the mic is on.
+  useEffect(() => {
+    if (!onPhone()) return;
+    let dead = false;
+    let off: (() => void) | undefined;
+    void onVoicePartial((text) => {
+      if (!phoneEarsRef.current || phaseRef.current !== 'listening') return;
+      setHeardLive(text);
+    })
+      .then((unsubscribe) => {
+        if (dead) unsubscribe();
+        else off = unsubscribe;
+      })
+      .catch(() => undefined);
+    return () => {
+      dead = true;
+      off?.();
+    };
+  }, []);
+
   /** Back to listening if the mic is live, else standby. */
   const resume = useCallback(() => {
     if (onPhone()) {
       // Android: the phone's recognizer, one sentence at a time, while the mic is on.
-      if (!phoneEarsRef.current) return go('idle');
+      if (!phoneEarsRef.current) {
+        setHeardLive('');
+        return go('idle');
+      }
+      const cycle = listenGuardRef.current.start();
+      if (cycle === null) return; // a listen is already in flight
+      setHeardLive('');
       go('listening');
+      voiceTimer.start();
+      // Fetch taught-task names while the user is speaking, not after recognition ends.
+      void lessons();
+      const active = () => listenGuardRef.current.current(cycle) && phoneEarsRef.current && phaseRef.current === 'listening';
       void listenOnce(settingsRef.current.lang).then(
         (said) => {
-          if (!phoneEarsRef.current || phaseRef.current !== 'listening') return;
+          voiceTimer.mark('transcript_final');
+          if (!listenGuardRef.current.finish(cycle)) return; // stopped, replaced or stale
+          setHeardLive('');
+          if (!active()) return;
           if (!said) return resumeRef.current();
           // The phone's recognizer gives no audio to check: refused while a yes is pending (#81).
           void checkNoAudio().then((v) => {
+            if (!active()) return; // stopped or replaced while the check was pending
             if (v.owner) return heardRef.current(said);
             setLog((l) => [...l, { role: 'system', text: ignoredNote(said, v) }]);
             resumeRef.current();
           });
         },
         (e) => {
+          if (!listenGuardRef.current.finish(cycle)) return;
+          setHeardLive('');
           phoneEarsRef.current = false;
           go('idle');
           setLog((l) => [...l, { role: 'system', text: `Microphone: ${(e as Error)?.message ?? e}` }]);
@@ -984,6 +1024,8 @@ export function UltronPage() {
 
   const interrupt = useCallback(() => {
     runIdRef.current++;
+    listenGuardRef.current.cancel();
+    setHeardLive('');
     orbRef.current.tools = 0;
     orbRef.current.effort = 'easy';
     markSpoke(); // keep filtering echo of the cut-off reply
@@ -1008,6 +1050,7 @@ export function UltronPage() {
   const respond = useCallback(
     async (text: string, spoken = false) => {
       const runId = ++runIdRef.current;
+      voiceTimer.mark('response_handler');
       const abort = new AbortController();
       abortRef.current = abort;
       const s = settingsRef.current;
@@ -1032,32 +1075,29 @@ export function UltronPage() {
         abortRef.current = null;
         return go('idle');
       }
-      // A task you taught comes first: its name may read like a command ("open YouTube and…").
-      const known = onPhone() ? await lessons() : [];
-      const task = onPhone() ? parseTask(text, known.map((l) => l.name)) : null;
-      if (task && (task.do === 'learn' || task.do === 'replay')) {
-        const state = await pilotState();
-        if (state !== 'ready') {
-          setPilotCard(state);
-          abortRef.current = null;
-          return go('idle');
-        }
-      }
-      const newLook = onPhone() && !task ? lookCommand(text) : null;
-      if (newLook) setLook(newLook);
-      const routine = onPhone() && !task && !newLook ? await routineCommand(text, () => runId === runIdRef.current) : null;
-      const command = onPhone() && !task && !newLook && !routine ? parseCommand(text, isSynced()) : null;
-      const did =
-        (task && (await runTask(task, known, abort.signal))) ||
-        (newLook && LOOK_SAID[newLook]) ||
-        routine ||
-        (onPhone() && !isSynced() && memoryCommand(text)) ||
-        (command && (await runCommand(command)));
+      // Instant phone turns: taught tasks, look, routines, memory, commands.
+      // Uses prefetched lessons when warm so a direct command never waits on the native store.
+      const instant = onPhone()
+        ? await instantTurn(text, {
+            linked: isSynced(),
+            still: () => runId === runIdRef.current,
+            signal: abort.signal,
+          })
+        : null;
+      voiceTimer.mark('command_decision');
       if (runId !== runIdRef.current) return;
-      if (did) {
-        say({ role: 'ultron', text: did });
+      if (instant?.kind === 'pilot') {
+        setPilotCard(instant.state);
+        abortRef.current = null;
+        return go('idle');
+      }
+      if (instant?.kind === 'speak') {
+        if (instant.look) setLook(instant.look);
+        say({ role: 'ultron', text: instant.text });
         go('speaking');
-        await playBrowser(did, runId);
+        voiceTimer.mark('first_tts_enqueue');
+        await playBrowser(instant.text, runId);
+        voiceTimer.mark('turn_complete');
         if (runId !== runIdRef.current) return;
         abortRef.current = null;
         return resume();
@@ -1104,9 +1144,21 @@ export function UltronPage() {
       let playing: Promise<void> = Promise.resolve();
       // Phone away from the PC: no PC voice, so Android's own (playBrowser -> native).
       const engine = isSynced() ? s.engine : 'browser';
+      // Android's TTS queues utterances itself: send every finished sentence at once,
+      // in order, so the next starts as soon as the previous ends without a bridge trip.
+      const queue = onPhone() && engine === 'browser'
+        ? new SentenceQueue((clean) => playBrowser(clean, runId), () => runId === runIdRef.current)
+        : null;
       const speak = (sentence: string) => {
         const clean = cleanForSpeech(sentence, s.creator);
         if (!/[a-z0-9\u0900-\u097f]/i.test(clean)) return; // Hindi-only sentences are speech too
+        voiceTimer.mark('first_tts_enqueue');
+        if (queue) {
+          if (runId !== runIdRef.current) return;
+          if (phaseRef.current !== 'speaking') go('speaking');
+          queue.push(clean);
+          return;
+        }
         const audio =
           engine === 'kokoro'
             ? synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal }).catch(() => null)
@@ -1173,6 +1225,7 @@ export function UltronPage() {
       say({ role: 'ultron', text: '' });
       // Show and voice text as it arrives, one finished sentence at a time.
       const feed = (delta: string) => {
+        voiceTimer.mark('first_token');
         full += delta;
         pending += delta;
         const to = onPhone() ? askedLook(full) : null; // the AI understood a wish for another look
@@ -1302,6 +1355,8 @@ export function UltronPage() {
       }
       speak(pending);
       await playing;
+      if (queue) await queue.drain();
+      voiceTimer.mark('turn_complete');
 
       if (runId !== runIdRef.current) return;
       if (full) orbBeat('doneAt');
@@ -1327,16 +1382,25 @@ export function UltronPage() {
       say({ role: 'ultron', text: shown });
       spokenRef.current = shown;
       go('speaking');
-      for (const part of shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown]) {
-        if (runId !== runIdRef.current) return;
-        if (s.engine !== 'browser') {
-          const blob = await (s.engine === 'ultron'
-            ? ultronSpeech(part)
-            : synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate })).catch(() => null);
-          if (blob) await playKokoro(blob, runId);
-          else await playBrowser(part, runId);
-        } else await playBrowser(part, runId);
+      const engine = isSynced() ? s.engine : 'browser';
+      const parts = shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown];
+      if (onPhone() && engine === 'browser') {
+        const queue = new SentenceQueue((part) => playBrowser(part, runId), () => runId === runIdRef.current);
+        for (const part of parts) queue.push(part);
+        await queue.drain();
+      } else {
+        for (const part of parts) {
+          if (runId !== runIdRef.current) return;
+          if (engine !== 'browser') {
+            const blob = await (engine === 'ultron'
+              ? ultronSpeech(part)
+              : synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate })).catch(() => null);
+            if (blob) await playKokoro(blob, runId);
+            else await playBrowser(part, runId);
+          } else await playBrowser(part, runId);
+        }
       }
+      if (runId !== runIdRef.current) return;
       markSpoke();
       if (runId === runIdRef.current) resume();
     },
@@ -1487,6 +1551,8 @@ export function UltronPage() {
   }, [orbBeat, resume, say]);
 
   const stopMic = useCallback(() => {
+    listenGuardRef.current.cancel();
+    setHeardLive('');
     void stopRecorder();
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
@@ -1513,7 +1579,11 @@ export function UltronPage() {
       resume();
     } else if (onPhone()) {
       phoneEarsRef.current = !phoneEarsRef.current;
-      if (!phoneEarsRef.current) stopNative();
+      if (!phoneEarsRef.current) {
+        listenGuardRef.current.cancel();
+        setHeardLive('');
+        stopNative();
+      }
       resume();
     } else if (streamRef.current) stopMic();
     else void startMic();

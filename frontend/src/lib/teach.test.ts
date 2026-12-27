@@ -6,11 +6,12 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (c: string, a: unknown) => {
     native.calls.push([c, a]);
     if (native.fail) throw { message: native.fail };
+    if (c === 'plugin:ultronpilot|lessons') return { lessons: [{ name: 'send my report', steps: ['open Gmail'] }] };
     return { said: 'Done: send my report.' };
   },
 }));
 
-import { parseTask, runTask } from './teach';
+import { cachedLessons, invalidateLessons, lessons, parseTask, runTask } from './teach';
 
 const known = ['send my report', 'open youtube and play lonely'];
 
@@ -44,4 +45,28 @@ it('hands the task to the phone, and STOP too', async () => {
   expect(native.calls).toEqual([['plugin:ultronpilot|replay', { name: 'send my report' }], ['plugin:ultronpilot|halt', undefined]]);
   native.fail = 'off';
   expect(await runTask({ do: 'replay', name: 'x' }, [], new AbortController().signal)).toContain('switched off');
+});
+
+
+it('coalesces and caches native lesson reads until invalidated', async () => {
+  native.calls.length = 0;
+  native.fail = '';
+  const [first, second] = await Promise.all([lessons(), lessons()]);
+  expect(first).toEqual([{ name: 'send my report', steps: ['open Gmail'] }]);
+  expect(second).toEqual(first);
+  expect(native.calls.filter(([command]) => command === 'plugin:ultronpilot|lessons')).toHaveLength(1);
+
+  await lessons();
+  expect(native.calls.filter(([command]) => command === 'plugin:ultronpilot|lessons')).toHaveLength(1);
+
+  invalidateLessons();
+  await lessons();
+  expect(native.calls.filter(([command]) => command === 'plugin:ultronpilot|lessons')).toHaveLength(2);
+});
+
+it('exposes the prefetched lessons without another native read', async () => {
+  invalidateLessons();
+  expect(cachedLessons()).toBeNull();
+  await lessons();
+  expect(cachedLessons()).toEqual([{ name: 'send my report', steps: ['open Gmail'] }]);
 });

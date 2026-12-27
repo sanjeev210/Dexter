@@ -63,11 +63,26 @@ class QrArgs {
     permissions = [Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = "microphone")]
 )
 class VoicePlugin(private val activity: Activity) : Plugin(activity) {
+    private companion object {
+        const val LISTEN_TIMEOUT_MS = 20_000L // a recognizer that never answers is cancelled
+        const val TTS_READY_TIMEOUT_MS = 5_000L // waiting for TextToSpeech to initialise
+        const val SPEAK_TIMEOUT_MS = 30_000L // TTS queue with no onStart/onDone progress
+    }
+
+    private val main = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var pending: Invoke? = null // the listen call still waiting for a sentence
+    private var watchdog: Runnable? = null // resolves a listen the recognizer never answers
     private var disconnects = 0 // error 11s in a row, without a sentence in between
     private var tts: TextToSpeech? = null
-    private var ttsReady = false
+    @Volatile private var ttsReady = false
+    @Volatile private var ttsFailed = false
+    private val pendingTts = ArrayDeque<Pair<String, SpeakArgs>>() // speaks waiting for TextToSpeech to initialise
+    private var readyWatchdog: Runnable? = null
+    private val progressLock = Any()
+    private var progressWatchdog: Runnable? = null // resolves speaks when the TTS queue stalls
+    @Volatile private var configuredKey: String? = null
+    @Volatile private var configuredRate: Float? = null
     private val chosen = ConcurrentHashMap<String, Voice>() // looked up once: a phone has hundreds of voices
     private val broken = ConcurrentHashMap.newKeySet<String>() // voices that failed since the app opened
     private val sentences = ConcurrentHashMap<String, Pair<SpeakArgs, Voice?>>() // what is being said, in which chosen voice
@@ -76,15 +91,102 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
     private val speaking = ConcurrentHashMap<String, Invoke>()
 
     override fun load(webView: WebView) {
-        tts = TextToSpeech(activity) { status ->
-            ttsReady = status == TextToSpeech.SUCCESS
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(id: String) {}
-                override fun onDone(id: String) = finish(id)
-                @Deprecated("Deprecated in Java")
-                override fun onError(id: String) = failed(id)
-                override fun onStop(id: String, interrupted: Boolean) = finish(id)
-            })
+        val engine = TextToSpeech(activity) { status -> main.post { onTtsInit(status) } }
+        tts = engine
+    }
+
+    private fun onTtsInit(status: Int) {
+        if (status != TextToSpeech.SUCCESS) {
+            ttsFailed = true
+            ttsReady = false
+            failPendingSpeaks("Text-to-speech is not ready")
+            return
+        }
+        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String) = touchTtsProgress()
+            override fun onDone(id: String) = finish(id)
+            @Deprecated("Deprecated in Java")
+            override fun onError(id: String) = failed(id)
+            override fun onStop(id: String, interrupted: Boolean) = finish(id)
+        })
+        ttsReady = true
+        flushPendingSpeaks()
+    }
+
+    private fun queuePendingSpeak(id: String, args: SpeakArgs): Boolean {
+        synchronized(pendingTts) {
+            if (ttsReady) return false
+            pendingTts.addLast(id to args)
+            if (readyWatchdog == null) {
+                val task = Runnable { failPendingSpeaks("Text-to-speech is not ready") }
+                readyWatchdog = task
+                main.postDelayed(task, TTS_READY_TIMEOUT_MS)
+            }
+            return true
+        }
+    }
+
+    private fun clearReadyWatchdog() {
+        synchronized(pendingTts) {
+            readyWatchdog?.let { main.removeCallbacks(it) }
+            readyWatchdog = null
+        }
+    }
+
+    private fun flushPendingSpeaks() {
+        clearReadyWatchdog()
+        val pending = synchronized(pendingTts) {
+            val copy = pendingTts.toList()
+            pendingTts.clear()
+            copy
+        }
+        for ((id, args) in pending) {
+            if (speaking.containsKey(id)) say(id, args)
+        }
+    }
+
+    private fun failPendingSpeaks(message: String) {
+        clearReadyWatchdog()
+        val pending = synchronized(pendingTts) {
+            val copy = pendingTts.toList()
+            pendingTts.clear()
+            copy
+        }
+        for ((id, _) in pending) {
+            sentences.remove(id)
+            speaking.remove(id)?.reject(message)
+        }
+    }
+
+    /** Any enqueue/start/end resets the stall timer: queued sentences never time out while earlier ones speak. */
+    private fun touchTtsProgress() {
+        synchronized(progressLock) {
+            progressWatchdog?.let { main.removeCallbacks(it) }
+            if (speaking.isEmpty()) {
+                progressWatchdog = null
+                return
+            }
+            val task = Runnable {
+                synchronized(progressLock) { progressWatchdog = null }
+                val active = synchronized(speaking) {
+                    val copy = speaking.values.toList()
+                    speaking.clear()
+                    copy
+                }
+                if (active.isEmpty()) return@Runnable
+                sentences.clear()
+                tts?.stop()
+                active.forEach { it.resolve() }
+            }
+            progressWatchdog = task
+            main.postDelayed(task, SPEAK_TIMEOUT_MS)
+        }
+    }
+
+    private fun clearTtsProgress() {
+        synchronized(progressLock) {
+            progressWatchdog?.let { main.removeCallbacks(it) }
+            progressWatchdog = null
         }
     }
 
@@ -123,6 +225,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
     private fun answer(invoke: Invoke?, text: String) {
         if (invoke == null || pending !== invoke) return
         pending = null
+        clearWatchdog()
         disconnects = 0
         val out = JSObject()
         out.put("text", text)
@@ -132,7 +235,25 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
     private fun fail(invoke: Invoke, error: Int) {
         if (pending !== invoke) return
         pending = null
+        clearWatchdog()
         invoke.reject(if (error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED) "Your phone's speech service isn't answering. Tap the core to try again." else "Speech recognizer error $error")
+    }
+
+    private fun armWatchdog(invoke: Invoke) {
+        clearWatchdog()
+        val task = Runnable {
+            if (pending === invoke) {
+                recognizer?.cancel()
+                answer(invoke, "")
+            }
+        }
+        watchdog = task
+        main.postDelayed(task, LISTEN_TIMEOUT_MS)
+    }
+
+    private fun clearWatchdog() {
+        watchdog?.let { main.removeCallbacks(it) }
+        watchdog = null
     }
 
     // One recognizer, reused. Destroying and re-binding it for every sentence makes some
@@ -140,8 +261,10 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
     private fun begin(invoke: Invoke, lang: String) {
         if (pending !== invoke) return // stopped or replaced while waiting to retry
         val r = recognizer ?: SpeechRecognizer.createSpeechRecognizer(activity).also { recognizer = it }
+        var lastPartial = ""
         r.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle) {
+                if (pending !== invoke || recognizer !== r) return
                 answer(invoke, results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: "")
             }
             override fun onError(error: Int) {
@@ -158,7 +281,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
                         recognizer?.destroy()
                         recognizer = null
                         if (++disconnects <= 3) {
-                            Handler(Looper.getMainLooper()).postDelayed({ begin(invoke, lang) }, 1_000L * disconnects)
+                            main.postDelayed({ begin(invoke, lang) }, 1_000L * disconnects)
                         } else {
                             disconnects = 0
                             fail(invoke, error)
@@ -172,16 +295,26 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
-            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onPartialResults(partialResults: Bundle?) {
+                if (pending !== invoke || recognizer !== r) return
+                val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()?.trim().orEmpty()
+                if (text.isEmpty() || text == lastPartial) return
+                lastPartial = text
+                val out = JSObject()
+                out.put("text", text)
+                trigger("partial", out)
+            }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
         r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             // Android 13 and newer: words of ours it otherwise hears wrong ("orb mode" became "OB mode")
             putStringArrayListExtra("android.speech.extra.BIASING_STRINGS", arrayListOf("Dexter", "orb mode", "humanoid mode", "Pilot"))
         })
+        if (pending === invoke) armWatchdog(invoke)
     }
 
     /** The voice you chose in Settings. Where the phone has none, its usual one, lowered or raised. */
@@ -207,12 +340,23 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
 
     /** One sentence. A voice that turns out not to work is left out from then on, and the sentence said again. */
     private fun say(id: String, args: SpeakArgs) {
-        val t = tts ?: return
+        val t = tts ?: return finish(id)
         synchronized(speaking) {
-            choose(t, Locale.forLanguageTag(args.lang), args.male)
-            t.setSpeechRate(args.rate.coerceIn(0.5f, 2f))
+            // Sentences are queued with QUEUE_ADD while the previous one is still speaking:
+            // only reconfigure the engine when the voice or rate actually changes.
+            val key = "${args.lang} ${args.male}"
+            if (configuredKey != key) {
+                choose(t, Locale.forLanguageTag(args.lang), args.male)
+                configuredKey = key
+            }
+            val rate = args.rate.coerceIn(0.5f, 2f)
+            if (configuredRate != rate) {
+                t.setSpeechRate(rate)
+                configuredRate = rate
+            }
             sentences[id] = args to using
             if (t.speak(args.text, TextToSpeech.QUEUE_ADD, null, id) != TextToSpeech.SUCCESS) failed(id)
+            else touchTtsProgress()
         }
     }
 
@@ -224,12 +368,15 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
             broken.add(voice.name)
             chosen.values.removeAll { it.name == voice.name }
         }
+        configuredKey = null // pick the next voice on retry
+        configuredRate = null
         say(id, args)
     }
 
     private fun finish(id: String) {
         sentences.remove(id)
         speaking.remove(id)?.resolve()
+        touchTtsProgress()
     }
 
     private fun iso(l: Locale) = runCatching { l.isO3Language }.getOrDefault(l.language)
@@ -238,25 +385,37 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun speak(invoke: Invoke) {
         val args = invoke.parseArgs(SpeakArgs::class.java)
-        val t = tts
-        if (t == null || !ttsReady) {
+        if (ttsFailed) {
             invoke.reject("Text-to-speech is not ready")
             return
         }
         val id = UUID.randomUUID().toString()
         speaking[id] = invoke
+        if (!ttsReady && queuePendingSpeak(id, args)) return
         say(id, args)
     }
 
     @Command
     fun stop(invoke: Invoke) {
         activity.runOnUiThread {
+            clearWatchdog()
             recognizer?.cancel()
             answer(pending, "") // the page stops waiting too
         }
+        clearReadyWatchdog()
+        synchronized(pendingTts) {
+            for ((id, _) in pendingTts) speaking.remove(id)?.resolve()
+            pendingTts.clear()
+        }
+        clearTtsProgress()
+        val active = synchronized(speaking) {
+            val copy = speaking.values.toList()
+            speaking.clear()
+            copy
+        }
+        sentences.clear()
         tts?.stop()
-        speaking.values.forEach { it.resolve() }
-        speaking.clear()
+        active.forEach { it.resolve() }
         invoke.resolve()
     }
 
@@ -278,6 +437,20 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     override fun onDestroy() {
+        clearWatchdog()
+        clearReadyWatchdog()
+        clearTtsProgress()
+        synchronized(pendingTts) {
+            for ((id, _) in pendingTts) speaking.remove(id)?.resolve()
+            pendingTts.clear()
+        }
+        val active = synchronized(speaking) {
+            val copy = speaking.values.toList()
+            speaking.clear()
+            copy
+        }
+        sentences.clear()
+        active.forEach { it.resolve() }
         recognizer?.destroy()
         tts?.shutdown()
         super.onDestroy()

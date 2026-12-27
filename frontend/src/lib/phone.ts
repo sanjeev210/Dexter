@@ -10,7 +10,7 @@
  * On the PC (browser HUD or desktop app) none of this applies: hub() is '' and
  * every call stays same-origin, exactly as before.
  */
-import { invoke } from '@tauri-apps/api/core';
+import { addPluginListener, invoke } from '@tauri-apps/api/core';
 import { authHeaders, isTauri } from './api';
 import { copyPcKeys, type Paid, type Provider } from './brain';
 import { parseTailnetAddress } from './qr';
@@ -164,10 +164,37 @@ export async function fetchHistory(limit = 30): Promise<HistoryEntry[]> {
 // Android's WebView has no Web Speech API, so the app's VoicePlugin (Kotlin)
 // uses the phone's own recognizer and text-to-speech.
 
-/** Listen for one sentence. Resolves '' on silence or no match. */
-export async function listenOnce(lang: string): Promise<string> {
-  const r = await invoke<{ text?: string }>('plugin:ultronvoice|listen', { lang });
-  return r?.text ?? '';
+/** Live partial transcript while Android is still listening. Returns an unsubscribe function. */
+export async function onVoicePartial(handler: (text: string) => void): Promise<() => void> {
+  let active = true;
+  const listener = await addPluginListener<{ text?: unknown }>('ultronvoice', 'partial', (payload) => {
+    if (!active) return;
+    const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
+    if (text) handler(text);
+  });
+  return () => {
+    active = false;
+    void listener.unregister().catch(() => undefined);
+  };
+}
+
+export const LISTEN_TIMEOUT_MS = 20000;
+
+/** Listen for one sentence. Resolves '' on silence, no match, or timeout. */
+export async function listenOnce(lang: string, timeoutMs = LISTEN_TIMEOUT_MS): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<{ text?: string }>((resolve) => {
+    timer = setTimeout(() => {
+      stopNative(); // cancel the native recognizer so it can listen again
+      resolve({ text: '' });
+    }, timeoutMs);
+  });
+  try {
+    const r = await Promise.race([invoke<{ text?: string }>('plugin:ultronvoice|listen', { lang }), timeout]);
+    return r?.text ?? '';
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export async function speakNative(text: string, lang: string, male: boolean, rate: number): Promise<void> {
