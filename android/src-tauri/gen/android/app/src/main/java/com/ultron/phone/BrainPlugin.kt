@@ -7,8 +7,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import app.tauri.annotation.Command
@@ -18,25 +16,11 @@ import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
-import com.google.ai.edge.litertlm.Backend
-import com.google.ai.edge.litertlm.Content
-import com.google.ai.edge.litertlm.Contents
-import com.google.ai.edge.litertlm.ConversationConfig
-import com.google.ai.edge.litertlm.Engine
-import com.google.ai.edge.litertlm.EngineConfig
-import com.google.ai.edge.litertlm.Message
-import com.google.ai.edge.litertlm.SamplerConfig
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.concurrent.Executors
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
-import kotlinx.coroutines.runBlocking
 
 @InvokeArg
 class CloudArgs {
@@ -135,39 +119,12 @@ class BrainPlugin(private val activity: Activity) : Plugin(activity) {
     private val model get() = File(activity.getExternalFilesDir(null), "gemma.litertlm")
     /** Android may save it as gemma-1.part, after a restart for example: clear them all, or 2.5 GB stays behind. */
     private fun clearParts() = activity.getExternalFilesDir(null)?.listFiles { f -> f.name.endsWith(".part") }?.forEach { it.delete() }
-    private val lock = Any()
-    private var engine: Engine? = null
-    private var onGpu = false
     @Volatile private var checking = false
-
-    /**
-     * The graphics chip is faster, but a bad driver can crash the whole app. Each risky step
-     * counts a strike first and clears it when it ends well; after two in a row (crashes, not
-     * just you closing the app once) the processor does the work.
-     */
-    private fun strike() = prefs.edit().putInt(GPU_STRIKES, prefs.getInt(GPU_STRIKES, 0) + 1).commit()
-    private fun clearStrikes() { if (prefs.getInt(GPU_STRIKES, 0) != 0) prefs.edit().putInt(GPU_STRIKES, 0).apply() }
-
-    private fun engine(): Engine {
-        engine?.let { return it }
-        fun start(b: Backend) = Engine(
-            EngineConfig(model.path, b, visionBackend = b, maxNumTokens = 4096, cacheDir = activity.cacheDir.path)
-        ).also { it.initialize() }
-        if (prefs.getInt(GPU_STRIKES, 0) < 2) {
-            strike()
-            try {
-                return start(Backend.GPU()).also { engine = it; onGpu = true; clearStrikes() }
-            } catch (_: Throwable) { noGpu() } // no usable graphics chip: the processor below
-        }
-        return start(Backend.CPU()).also { engine = it; onGpu = false }
-    }
-
-    private fun noGpu() = prefs.edit().putInt(GPU_STRIKES, 2).commit()
 
     @Command
     fun gemmawarm(invoke: Invoke) {
         if (model.exists()) work.execute {
-            try { synchronized(lock) { engine() } } catch (e: Throwable) { Log.w("Ultron", "Gemma", e) }
+            try { GemmaRuntime.warm(activity) } catch (e: Throwable) { Log.w("Ultron", "Gemma", e) }
         }
         invoke.resolve()
     }
@@ -178,48 +135,29 @@ class BrainPlugin(private val activity: Activity) : Plugin(activity) {
         if (!model.exists()) return invoke.reject("Gemma is not on this phone yet")
         work.execute {
             var stopped = false
-            var spoke = false
             stopNow = { stopped = true } // Stop works while the model is still loading, too
             try {
-                fun reply() = synchronized(lock) {
-                    val chat = ConversationConfig(
-                        systemInstruction = Contents.of(args.system),
-                        initialMessages = args.turns.map { if (it.role == "assistant") Message.model(it.text) else Message.user(it.text) },
-                        samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.6),
-                    )
-                    engine().createConversation(chat).use { c ->
-                        stopNow = { stopped = true; c.cancelProcess() }
-                        if (stopped) throw InterruptedException()
-                        val ask = buildList {
-                            if (args.image.isNotEmpty()) add(Content.ImageBytes(Base64.decode(args.image, Base64.DEFAULT)))
-                            add(Content.Text(args.ask))
-                        }
-                        if (onGpu) strike()
-                        runBlocking {
-                            c.sendMessageAsync(Contents.of(ask)).collect {
-                                if (!spoke && onGpu) clearStrikes()
-                                spoke = true
-                                text(args.onData, it.toString())
-                            }
-                        }
-                        stopNow = {}
-                    }
-                }
-                try {
-                    reply()
-                } catch (e: Throwable) {
-                    if (stopped || spoke || !onGpu) throw e
-                    // The graphics chip loaded it but can't run it: once more, on the processor.
-                    Log.w("Ultron", "Gemma on the graphics chip", e)
-                    synchronized(lock) { noGpu(); engine?.close(); engine = null }
-                    reply()
-                }
+                val image = if (args.image.isNotEmpty()) Base64.decode(args.image, Base64.DEFAULT) else null
+                GemmaRuntime.respond(
+                    context = activity,
+                    system = args.system,
+                    turns = args.turns.map { it.role to it.text },
+                    ask = args.ask,
+                    image = image,
+                    bindStop = { cancel -> stopNow = { stopped = true; cancel() } },
+                    isStopped = { stopped },
+                    onText = { text(args.onData, it) },
+                )
                 end(args.onData)
+                stopNow = {}
                 invoke.resolve()
             } catch (e: Throwable) {
-                if (stopped && onGpu) clearStrikes() // you stopped it, it didn't crash
+                stopNow = {}
                 Log.w("Ultron", "Gemma", e) // the engine's own words help nobody on screen
-                invoke.reject(if (stopped) "Stopped" else "Gemma couldn’t run on this phone. Close other apps and try again, or add a free AI key.")
+                invoke.reject(
+                    if (e is GemmaRuntime.Cancelled || stopped) "Stopped"
+                    else "Gemma couldn’t run on this phone. Close other apps and try again, or add a free AI key."
+                )
             }
         }
     }
@@ -293,14 +231,11 @@ class BrainPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun gemmadelete(invoke: Invoke) {
         work.execute {
-            synchronized(lock) {
-                engine?.close()
-                engine = null
-                downloads.remove(prefs.getLong(ID, -1))
-                clearParts()
-                model.delete()
-                prefs.edit().clear().commit()
-            }
+            GemmaRuntime.close(activity)
+            downloads.remove(prefs.getLong(ID, -1))
+            clearParts()
+            model.delete()
+            prefs.edit().clear().commit()
             invoke.resolve()
         }
     }
@@ -329,47 +264,10 @@ class BrainPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     // ------------------------------------------------------- encrypted key vault
-    private val vaultPrefs by lazy { activity.getSharedPreferences("ultron_vault", Context.MODE_PRIVATE) }
-    private val vaultLock = Any()
-
-    private fun vaultKey(): SecretKey {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getKey(VAULT_ALIAS, null) as? SecretKey)?.let { return it }
-        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        gen.init(
-            KeyGenParameterSpec.Builder(VAULT_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build()
-        )
-        return gen.generateKey()
-    }
-
     @Command
     fun vaultget(invoke: Invoke) {
         work.execute {
-            synchronized(vaultLock) {
-                val out = JSObject()
-                try {
-                    val ivB64 = vaultPrefs.getString(VAULT_IV, null)
-                    val ctB64 = vaultPrefs.getString(VAULT_CT, null)
-                    if (ivB64.isNullOrEmpty() || ctB64.isNullOrEmpty()) {
-                        out.put("data", "")
-                    } else {
-                        val iv = Base64.decode(ivB64, Base64.NO_WRAP)
-                        val ct = Base64.decode(ctB64, Base64.NO_WRAP)
-                        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                        cipher.init(Cipher.DECRYPT_MODE, vaultKey(), GCMParameterSpec(128, iv))
-                        out.put("data", String(cipher.doFinal(ct), Charsets.UTF_8))
-                    }
-                    invoke.resolve(out)
-                } catch (e: Exception) {
-                    Log.w("Ultron", "Vault read", e)
-                    out.put("data", "")
-                    invoke.resolve(out)
-                }
-            }
+            invoke.resolve(JSObject().apply { put("data", SecretVault.read(activity)) })
         }
     }
 
@@ -377,31 +275,18 @@ class BrainPlugin(private val activity: Activity) : Plugin(activity) {
     fun vaultset(invoke: Invoke) {
         val args = invoke.parseArgs(VaultArgs::class.java)
         work.execute {
-            synchronized(vaultLock) {
-                try {
-                    if (args.data.isEmpty()) {
-                        vaultPrefs.edit().clear().commit()
-                    } else {
-                        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                        cipher.init(Cipher.ENCRYPT_MODE, vaultKey())
-                        val ct = cipher.doFinal(args.data.toByteArray(Charsets.UTF_8))
-                        vaultPrefs.edit()
-                            .putString(VAULT_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-                            .putString(VAULT_CT, Base64.encodeToString(ct, Base64.NO_WRAP))
-                            .commit()
-                    }
-                    invoke.resolve()
-                } catch (e: Exception) {
-                    Log.w("Ultron", "Vault write", e)
-                    invoke.reject(e.javaClass.simpleName)
-                }
+            try {
+                SecretVault.write(activity, args.data)
+                invoke.resolve()
+            } catch (e: Exception) {
+                Log.w("Ultron", "Vault write", e)
+                invoke.reject(e.javaClass.simpleName)
             }
         }
     }
 
     override fun onDestroy() {
-        if (onGpu) clearStrikes() // closed, not crashed
-        work.execute { synchronized(lock) { engine?.close(); engine = null } }
+        work.execute { GemmaRuntime.close(activity) } // closed, not crashed
         super.onDestroy()
     }
 
@@ -426,8 +311,5 @@ class BrainPlugin(private val activity: Activity) : Plugin(activity) {
         const val ID = "download"
         const val FAILED = "failed"
         const val GPU_STRIKES = "gpu_strikes"
-        const val VAULT_ALIAS = "com.ultron.phone.vault"
-        const val VAULT_IV = "iv"
-        const val VAULT_CT = "ct"
     }
 }

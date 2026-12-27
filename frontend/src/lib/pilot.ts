@@ -1,12 +1,28 @@
 /** Pilot on the phone: PilotService.kt reads the screen and taps; this hands it the request and the AIs to ask. */
 import { invoke } from '@tauri-apps/api/core';
 import { errorText, pcKeys, routes } from './brain';
-import type { PhoneLink } from './phone';
+import { onPhone, type PhoneLink } from './phone';
 
 /** old: Android 10 or earlier. off: not allowed yet in Android's Accessibility settings. */
 export const pilotState = (): Promise<'old' | 'off' | 'ready'> =>
   invoke<{ state: 'old' | 'off' | 'ready' }>('plugin:ultronpilot|state').then((r) => r.state, () => 'old');
 export const allowPilot = () => invoke('plugin:ultronpilot|allow').catch(() => undefined);
+
+/**
+ * Give PilotService the public vision routing choice (no keys: those stay in
+ * the encrypted vault and are read natively by ScreenVision.kt).
+ */
+export function syncVisionConfig(link: PhoneLink): void {
+  if (!onPhone()) return;
+  const config = {
+    gemmaFirst: link.gemmaFirst,
+    paid: link.paid,
+    off: link.off,
+    cloudBase: link.cloudBase,
+    cloudModel: link.cloudModel,
+  };
+  void invoke('plugin:ultronpilot|visionConfig', { config: JSON.stringify(config) }).catch(() => undefined);
+}
 
 /** The clouds that may drive, in your order. Gemma is too slow for it, so it never does. */
 export const pilotRoutes = (link: PhoneLink, pc = pcKeys()) =>

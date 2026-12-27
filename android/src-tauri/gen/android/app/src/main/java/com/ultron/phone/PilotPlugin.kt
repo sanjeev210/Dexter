@@ -1,6 +1,7 @@
 package com.ultron.phone
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -31,6 +32,11 @@ class FlyArgs {
 @InvokeArg
 class LessonArgs {
     var name: String = ""
+}
+
+@InvokeArg
+class VisionConfigArgs {
+    var config: String = ""
 }
 
 /** Hands the app's requests to PilotService, which Android runs once the user allows it. */
@@ -101,6 +107,17 @@ class PilotPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun halt(invoke: Invoke) {
         PilotService.on?.halt("You stopped me.")
+        invoke.resolve()
+    }
+
+    /** Public routing settings (no secrets) so the pill's vision uses the same consent as the app. */
+    @Command
+    fun visionConfig(invoke: Invoke) {
+        val config = invoke.parseArgs(VisionConfigArgs::class.java).config
+        activity.getSharedPreferences("ultron_vision_config", Context.MODE_PRIVATE)
+            .edit()
+            .putString("config", config.takeIf { it.length <= 100_000 } ?: "")
+            .apply()
         invoke.resolve()
     }
 

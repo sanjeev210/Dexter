@@ -25,7 +25,7 @@ import { LinkQr, PhoneScan } from '../components/PhoneLink';
 import { PhoneSetup, type SetupStep } from '../components/PhoneSetup';
 import { answer, cloudNames, forgetPcKeys, gemmaState, pcKeys, routes as phoneRoutes, warmGemma, why } from '../lib/brain';
 import { hydrateVault } from '../lib/vault';
-import { fly, pilotState } from '../lib/pilot';
+import { fly, pilotState, syncVisionConfig } from '../lib/pilot';
 import { lessons } from '../lib/teach';
 import { facts, HANDS_NOTE, memoryNote } from '../lib/skills';
 import { instantTurn } from '../lib/instant';
@@ -411,6 +411,9 @@ export function UltronPage() {
   // Phone app: 'synced' = the PC answers (its brain, voice, history); else 'standalone'.
   const [link, setLinkState] = useState<'pc' | 'synced' | 'standalone'>(onPhone() ? 'standalone' : 'pc');
   const [phoneLink, setPhoneLink] = useState<PhoneLink>(loadLink);
+  useEffect(() => {
+    syncVisionConfig(phoneLink);
+  }, [phoneLink]);
   const [pairing, setPairing] = useState<{ key: string; address: string | null } | null>(null);
   // Sponsorware: a supporter key opens new features a few weeks before everyone gets them.
   const [supporter, setSupporter] = useSupporter();
