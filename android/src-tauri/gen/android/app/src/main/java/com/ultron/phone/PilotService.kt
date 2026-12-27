@@ -47,6 +47,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.TimeUnit
+import kotlin.math.max
+import kotlin.math.min
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -996,7 +998,7 @@ class PilotService : AccessibilityService() {
             gravity = Gravity.CENTER
             filterTouchesWhenObscured = true
             background = GradientDrawable().apply {
-                color = Color.parseColor("#CC0F0F0F")
+                setColor(Color.parseColor("#CC0F0F0F"))
                 cornerRadius = if (isExpanded) dp(18).toFloat() else diameter / 2f
                 setStroke(1, Color.parseColor("#FF3A3A"))
             }
@@ -1073,7 +1075,7 @@ class PilotService : AccessibilityService() {
             isFocusable = true
             filterTouchesWhenObscured = true
             background = GradientDrawable().apply {
-                color = Color.parseColor("#FF3A3A3A")
+                setColor(Color.parseColor("#FF3A3A3A"))
                 cornerRadius = dp(14).toFloat()
             }
             setOnClickListener { onClick() }
