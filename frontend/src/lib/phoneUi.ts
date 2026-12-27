@@ -37,8 +37,16 @@ export function modelBadge(
   return { label: first.provider, detail: first.model, needsSetup: false };
 }
 
+/** Visible role names in ConversationHistory, so searching "Dexter" or "You" finds those turns. */
+const ROLE_LABELS: Record<string, string> = { user: 'you', ultron: 'dexter assistant', system: 'system' };
+
 export function filterHistory<T extends { role: string; text: string }>(lines: readonly T[], query: string): T[] {
   const q = query.trim().toLowerCase();
   if (!q) return [...lines];
-  return lines.filter((line) => line.text.toLowerCase().includes(q) || line.role.toLowerCase().includes(q));
+  return lines.filter(
+    (line) =>
+      line.text.toLowerCase().includes(q) ||
+      line.role.toLowerCase().includes(q) ||
+      (ROLE_LABELS[line.role]?.includes(q) ?? false),
+  );
 }

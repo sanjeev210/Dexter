@@ -90,4 +90,8 @@ describe('filterHistory', () => {
     expect(filterHistory(lines, 'system')).toEqual([lines[2]]);
     expect(filterHistory(lines, 'nothing here')).toEqual([]);
   });
+  it('matches the visible role labels You and Dexter', () => {
+    expect(filterHistory(lines, 'You')).toEqual([lines[0]]);
+    expect(filterHistory(lines, 'Dexter')).toEqual([lines[1]]);
+  });
 });

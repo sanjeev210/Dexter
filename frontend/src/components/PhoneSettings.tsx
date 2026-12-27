@@ -145,10 +145,10 @@ export function PhoneSettings(p: Props) {
 
         {page === 'ai' && (
           <>
-            <h3 className="ps-section-title">AI providers</h3>
-            <div className="pu ps-pu"><KeyStep link={link} onSave={p.onSave} /></div>
-            <h3 className="ps-section-title">API keys</h3>
+            <h3 className="ps-section-title">AI providers and API keys</h3>
             <p className="jv-hint">Keys stay in Android Keystore on this phone and go only to the service you chose.</p>
+            <div className="pu ps-pu"><KeyStep link={link} onSave={p.onSave} /></div>
+            <h3 className="ps-section-title">Models on this phone</h3>
             <Card>
               <Row icon={Cpu} name="Model library" now={models.length ? `${models.length} ${models.length === 1 ? 'model' : 'models'} ready` : 'See what can answer'} onClick={() => go('models')} />
               <Row icon={Download} name="Model downloads" now={gemmaNow} onClick={() => go('downloads')} />
@@ -336,7 +336,12 @@ export function PhoneSettings(p: Props) {
               <Row name="What’s new" now="What changed in each version" onClick={() => go('notes')} />
               <Row name="What you can say" now="Examples for everything Dexter does" onClick={() => go('help')} />
             </Card>
-            <Links from={[['problem', 'Report a problem', 'Opens GitHub. Never post your AI keys'], ['privacy', 'Privacy', 'What leaves your phone, and where it goes'], ['star', 'Source code', 'Open source, by Nitish and contributors'], ['credits', 'Credits', 'The projects Pilot builds on']]} />
+            <Links from={[
+              ['problem', 'Report a problem', 'Opens GitHub. Never post your AI keys'],
+              ['privacy', 'Privacy', 'What leaves your phone, and where it goes'],
+              ['star', 'Source code', 'Open source, by Nitish and contributors'],
+              ['credits', 'Credits', 'The projects Pilot builds on']
+            ]} />
             <Reset onReset={p.onReset} />
           </>
         )}
@@ -356,7 +361,9 @@ export function PhoneSettings(p: Props) {
               <Perm name="Privacy" now="Your conversations, memory and settings stay on this phone unless you send a question to an AI provider. Nothing is sold or shared." />
               <Perm name="No analytics" now="Dexter has no analytics or advertising SDK." />
             </Card>
-            <Links from={[['privacy', 'Full privacy write-up', 'What leaves your phone, and where it goes']]} />
+            <Links from={[
+              ['privacy', 'Full privacy write-up', 'What leaves your phone, and where it goes']
+            ]} />
           </>
         )}
         {page === 'help' && (
@@ -378,7 +385,9 @@ export function PhoneSettings(p: Props) {
                 <Card><Changes notes={n} /></Card>
               </section>
             ))}
-            <Links from={[['releases', 'All versions', 'On GitHub']]} />
+            <Links from={[
+              ['releases', 'All versions', 'On GitHub']
+            ]} />
           </>
         )}
       </div>

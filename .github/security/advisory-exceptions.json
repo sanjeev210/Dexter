@@ -121,6 +121,28 @@
       "reason": "zbus 5 and zbus 4, still required by the latest Tauri notification and single-instance plugins and by the keyring 3 credential backend, use these standalone derive macros. This is a maintenance-only migration notice, not a vulnerability; changing the backend requires separate credential persistence validation.",
       "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0372.html",
       "expires": "2027-03-10"
+    },
+    {
+      "lockfile": "frontend/src-tauri/Cargo.lock",
+      "package": "zbus",
+      "version": "5.16.0",
+      "advisories": [
+        "RUSTSEC-2026-0724"
+      ],
+      "reason": "Only zbus >=6.9.0 is patched; no zbus 5 fix was published. Locked parents tauri-plugin-notification 2.8.0 (latest stable 2.8.1 still uses zbus ^5) and tauri-plugin-single-instance 2.5.5 (latest stable, zbus ^5.9) block moving zbus 5 to 6.9.0, and switching to 3.0.0-alpha plugins is unvalidated. zbus is used only on Linux desktop D-Bus IPC; the flaw is a local peer denial of service, not code execution, and does not affect Android, Windows or macOS. Remove once stable plugins allow zbus >=6.9.0.",
+      "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0724.html",
+      "expires": "2027-03-10"
+    },
+    {
+      "lockfile": "frontend/src-tauri/Cargo.lock",
+      "package": "zbus",
+      "version": "6.3.0",
+      "advisories": [
+        "RUSTSEC-2026-0724"
+      ],
+      "reason": "Locked only by notify-rust 4.19.0 (from tauri-plugin-notification) on Linux desktop D-Bus notifications; local peer DoS only, not on Android, Windows or macOS. Patched zbus 6.9.0 satisfies notify-rust's zbus ^6 constraint and was verified with cargo update and cargo check of notify-rust 4.19.0 + zbus 6.9.0, but regenerating the 6434-line Cargo.lock is deferred to a normal git push so checksums cannot be corrupted. Short expiry pending the Cargo.lock-only zbus 6.9.0 bump.",
+      "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0724.html",
+      "expires": "2027-01-27"
     }
   ]
 }

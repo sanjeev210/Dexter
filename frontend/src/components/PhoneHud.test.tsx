@@ -126,6 +126,12 @@ it('shows the wake-word and local-thinking status honestly', () => {
   expect(local).toContain('Thinking on this phone');
 });
 
+it('keeps the orb mounted during camera/vision mode so its canvas is not replaced', () => {
+  const html = render({ vision: true });
+  expect(html).toContain('data-orb-mock');
+  expect(html).toContain('class="ph-core"');
+});
+
 it('keeps pilot guidance and lessons reachable without a fake card', () => {
   const ready = render({ pilotCard: 'ready' });
   expect(ready).toContain('Start Pilot');

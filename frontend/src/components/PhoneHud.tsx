@@ -195,20 +195,20 @@ export function PhoneHud(p: {
         <ChevronRight size={16} aria-hidden className="ph-model-go" />
       </button>
 
-      {!p.vision && (
-        <button
-          type="button"
-          className="ph-core"
-          onClick={p.onCore}
-          aria-label={phase === 'idle' ? 'Start talking' : phase === 'listening' ? 'Stop listening' : 'Interrupt'}
-        >
-          <svg viewBox="0 0 400 400" aria-hidden>
-            <circle cx="200" cy="200" r="190" strokeWidth="6" strokeDasharray="1 8.95" />
-            <circle cx="200" cy="200" r="176" strokeWidth="1.5" strokeDasharray="120 1000" className="arc" />
-          </svg>
-          {p.orb}
-        </button>
-      )}
+      {/* Keep mounted during vision (CSS .ph-seeing hides it): unmounting p.orb would
+          replace the canvas while the orb rAF loop still draws to the old one. */}
+      <button
+        type="button"
+        className="ph-core"
+        onClick={p.onCore}
+        aria-label={phase === 'idle' ? 'Start talking' : phase === 'listening' ? 'Stop listening' : 'Interrupt'}
+      >
+        <svg viewBox="0 0 400 400" aria-hidden>
+          <circle cx="200" cy="200" r="190" strokeWidth="6" strokeDasharray="1 8.95" />
+          <circle cx="200" cy="200" r="176" strokeWidth="1.5" strokeDasharray="120 1000" className="arc" />
+        </svg>
+        {p.orb}
+      </button>
 
       <section className="ph-say" aria-live="polite">
         <p className="ph-state">
@@ -265,14 +265,22 @@ export function PhoneHud(p: {
             <header>
               <div className="ph-tabs" role="tablist" aria-label="Assistant panels">
                 {TABS.map(([t, name]) => (
-                  <button key={t} type="button" role="tab" aria-selected={p.sheet === t} onClick={() => p.onSheet(t)}>
+                  <button
+                    key={t}
+                    type="button"
+                    role="tab"
+                    id={`ph-tab-${t}`}
+                    aria-controls="ph-panel"
+                    aria-selected={p.sheet === t}
+                    onClick={() => p.onSheet(t)}
+                  >
                     {name}
                   </button>
                 ))}
               </div>
               <button type="button" className="ph-ico" onClick={() => p.onSheet(null)} aria-label="Close"><X size={22} /></button>
             </header>
-            <div className="ph-body" ref={chatRef} role="tabpanel">
+            <div className="ph-body" ref={chatRef} role="tabpanel" id="ph-panel" aria-labelledby={`ph-tab-${p.sheet}`}>
               {p.sheet === 'chat' &&
                 (log.length ? (
                   log.map((l, i) => <p key={i} className={`ph-msg ph-${l.role}`}>{l.text || '···'}</p>)
