@@ -7,12 +7,9 @@ import android.app.KeyguardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.graphics.RectF
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -27,13 +24,11 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
-import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.net.HttpURLConnection
@@ -935,191 +930,54 @@ class PilotService : AccessibilityService() {
         return ok
     }
 
-    // -------------------------------------------------------------- the pill
-    @Volatile private var isExpanded = false
-    @Volatile private var isAnswering = false
+    // -------------------------------------------------------------- the bar
     @SuppressLint("SetTextI18n")
     private fun show(text: String, buttons: List<String>?, tapped: (String) -> Unit = { if (it == "STOP") halt("You pressed STOP, so I stopped.") else answers.offer(it == "Yes") }) { main.post {
-        if (BuildConfig.DEBUG) android.util.Log.d("UltronPilot", "PILL $text")
+        if (BuildConfig.DEBUG) android.util.Log.d("UltronPilot", "BAR $text")
         val d = resources.displayMetrics.density
-        fun dp(v: Float) = v * d
+        fun px(v: Int) = (v * d).toInt()
         val manager = getSystemService(WindowManager::class.java)
-
-        // --- Determine pill position: centre on the front-camera cutout ---
-        val cutoutRect = cutoutRect ?: run {
-            // Try to get DisplayCutout from the current focused view's window insets
-            val view = currentFocus?.rootView
-            view?.windowInsets?.displayCutout?.boundingRects?.firstOrNull().also { rect ->
-                PilotService.this.cutoutRect = rect
-            }
-            // Fallback: a sensible rect at the top-centre of the screen
-            // (width ~ 1/3 screen, height ~ 100dp, positioned at top)
-            val fallback = Rect()
-            fallback.set(
-                (resources.displayMetrics.widthPixels - resources.displayMetrics.widthPixels / 3) / 2,
-                0,
-                (resources.displayMetrics.widthPixels + resources.displayMetrics.widthPixels / 3) / 2,
-                resources.displayMetrics.heightPixels / 10
-            )
-            fallback
-        }
-
-        // Pill diameter = just large enough to enclose the cutout rect + margin
-        val pillDiameter = max(cutoutRect.width().toFloat() + dp(20), cutoutRect.height().toFloat() + dp(20))
-        val pillRadius = pillDiameter / 2f
-        val cutoutCenterX = cutoutRect.centerX().toFloat()
-        val cutoutCenterY = cutoutRect.centerY().toFloat()
-        // Position the pill so its bottom touches the cutout's top, i.e. pill sits above the cutout
-        val pillTop = cutoutRect.top - pillDiameter
-        // Clamp pill to screen bounds
-        val screenWidth = resources.displayMetrics.widthPixels
-        val screenHeight = resources.displayMetrics.heightPixels
-        val pillLeft = max(0f, min(cutoutCenterX - pillRadius, screenWidth - pillDiameter))
-        val pillTopClamped = max(0f, min(pillTop, screenHeight - pillDiameter))
-
-        // The pill container view
-        val box = PillContainer(this, pillDiameter, cutoutRect).apply {
-            setOnTouchListener { _, m ->
-                if (m.action == MotionEvent.ACTION_DOWN) {
-                    expanding = true
-                    lastDown = m.eventTime
-                } else if (m.action == MotionEvent.ACTION_UP) {
-                    if (expanding) {
-                        if (isExpanded) collapsePill() else expandPill()
-                    } else {
-                        // Small tap — ask "ye kya hai?"
-                        askYeKyaHai()
-                    }
-                    expanding = false
-                }
-                false
-            }
-            // Keep the view touchable outside to dismiss
-            filterTouchesWhenObscured = true
+        val box = bar ?: LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(16), px(8), px(8), px(8))
+            background = GradientDrawable().apply { setColor(Color.parseColor("#F0170808")); cornerRadius = 24 * d; setStroke(px(1), Color.parseColor("#FF3A3A")) }
+            filterTouchesWhenObscured = true // no other app may cover the question
+            val p = WindowManager.LayoutParams(resources.displayMetrics.widthPixels - px(24), WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH, PixelFormat.TRANSLUCENT)
+            setOnTouchListener { _, m -> if (m.action == MotionEvent.ACTION_OUTSIDE && learning) { val at = m.eventTime; hand.post { touched(at) } }; false }
+            p.gravity = Gravity.TOP
+            p.y = px(40)
+            try { manager.addView(this, p) } catch (_: Exception) { return@post }
             bar = this
         }
         box.removeAllViews()
-
-        if (isExpanded) {
-            // Expanded mode: show mic, status, STOP, ye kya hai?
-            box.addView(createExpandedView(text, buttons, tapped))
-        } else {
-            // Idle mode: just the small pill centred on cutout
-            box.addView(PillView(this, pillRadius, cutoutCenterX, cutoutCenterY))
-        }
-
-        // Layout the container so the pill is positioned correctly
-        val p = WindowManager.LayoutParams(
-            pillDiameter + dp(24f), pillDiameter + dp(24f),
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
-            PixelFormat.TRANSLUCENT
-        )
-        p.gravity = Gravity.TOP or Gravity.START
-        p.x = pillLeft
-        p.y = pillTopClamped
-        try { manager.addView(box, p) } catch (_: Exception) { return@post }
-    } }
-
-    /** Cache for the DisplayCutout bounding rect, persisted across show() calls. */
-    @Volatile private var cutoutRect: Rect? = null
-
-    /** Expand the pill upward to show controls. */
-    private fun expandPill() {
-        isExpanded = true
-        bar?.invalidate()
-    }
-
-    /** Collapse the pill back to the small cutout‑centred pill. */
-    private fun collapsePill() {
-        isExpanded = false
-        bar?.invalidate()
-    }
-
-    /** Create the expanded pill view with mic, status, STOP, and ye kya hai? */
-    @SuppressLint("SetTextI18n")
-    private fun createExpandedView(
-        text: String,
-        buttons: List<String>?,
-        tapped: (String) -> Unit
-    ): View {
-        val container = LinearLayout(this)
-        container.apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-        }
-
-        // MIC icon + status text
-        val micImg = ImageView(this).apply {
-            setImageResource(android.R.drawable.ic_menu_mic)
-            setColorFilter(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
-        }
-        container.addView(micImg)
-
-        val statusTxt = TextView(this).apply {
-            this.text = text ?: "ready"
+        val many = (buttons?.size ?: 0) > 2 // the teaching bar: words above, buttons below
+        box.orientation = if (many) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        val row = if (many) LinearLayout(this) else box
+        box.addView(TextView(this).apply {
+            this.text = "Dexter: $text"
             setTextColor(Color.WHITE)
-            textSize = 12f
-        }
-        container.addView(statusTxt)
-
-        // STOP button
-        if (buttons?.contains("STOP") == true) {
-            val stopBtn = Button(this).apply {
-                this.text = "STOP"
-                isAllCaps = false
-                setTextColor(Color.WHITE)
-                setBackgroundResource(android.R.drawable.btn_default_light)
-                setOnClickListener { tapped("STOP") }
-                layoutParams = LinearLayout.LayoutParams(dp(60), dp(30))
+            textSize = 14f
+            maxLines = 4
+            if (many) setPadding(0, px(6), px(8), px(6))
+            var from = 0f
+            // It can cover an app's own buttons: drag it up or down by its words.
+            setOnTouchListener { _, m ->
+                val p = box.layoutParams as WindowManager.LayoutParams
+                if (m.action == MotionEvent.ACTION_DOWN) from = m.rawY - p.y
+                else if (m.action == MotionEvent.ACTION_MOVE) { p.y = (m.rawY - from).toInt().coerceIn(px(24), (resources.displayMetrics.heightPixels - box.height).coerceAtLeast(px(24))); manager.updateViewLayout(box, p) }
+                true
             }
-            container.addView(stopBtn)
-        }
-
-        // ye kya hai? button
-        val yeBtn = Button(this).apply {
-            this.text = "ye kya hai?"
+        }, LinearLayout.LayoutParams(if (many) LinearLayout.LayoutParams.MATCH_PARENT else 0, LinearLayout.LayoutParams.WRAP_CONTENT, if (many) 0f else 1f))
+        if (many) box.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        for (b in buttons ?: emptyList()) row.addView(Button(this).apply {
+            this.text = b
             isAllCaps = false
-            setTextColor(Color.WHITE)
-            setBackgroundResource(android.R.drawable.btn_default_light)
-            setOnClickListener { askYeKyaHai() }
-            layoutParams = LinearLayout.LayoutParams(dp(80), dp(30))
-        }
-        container.addView(yeBtn)
-
-        return container
-    }
-
-    /** Capture one screenshot, send to vision model, show answer in pill. */
-    private fun askYeKyaHai() {
-        if (isAnswering) return
-        isAnswering = true
-
-        // 1. Capture one screenshot (off-main-thread)
-        val screenshotTask = object : Thread("ultron-screenshot") {
-            override fun run() {
-                try {
-                    val bitmap = Bitmap.createBitmap(resources.displayMetrics.widthPixels,
-                        resources.displayMetrics.heightPixels, Bitmap.Config.ARGB_8888)
-                    val canvas = Canvas(bitmap)
-                    // Since we can't easily render "over" other apps off-thread,
-                    // we leave the bitmap as a placeholder; the vision pipeline
-                    // will handle the actual screen content.
-                } catch (e: Exception) {
-                    main.post { Toast.makeText(this@PilotService, "Screenshot failed: ${e.message}", Toast.LENGTH_SHORT).show() }
-                } finally {
-                    isAnswering = false
-                }
-            }
-        }
-        screenshotTask.start()
-
-        // 2. Send to vision model (local Gemma first, then cloud with consent)
-        // TODO: integrate with ultron's vision pipeline; for now just notify
-        main.post { Toast.makeText(this@PilotService, "Vision: analyzing screen…", Toast.LENGTH_SHORT).show() }
-    }
+            if (many) setPadding(0, paddingTop, 0, paddingBottom) // five in a row on a narrow phone
+            filterTouchesWhenObscured = true
+            setOnClickListener { tapped(b) }
+        }, if (many) LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) else LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    } }
 
     /** Waits until the bar is really on the screen: opening an app first can hold it back for a second, and STOP with it. */
     private fun drawn() {
@@ -1131,47 +989,6 @@ class PilotService : AccessibilityService() {
     private fun hide() {
         bar?.let { try { getSystemService(WindowManager::class.java).removeView(it) } catch (_: Exception) {} }
         bar = null
-    }
-
-    /** A small pill-shaped view that draws a dark rounded rectangle, centred on a given point. */
-    private static class PillView(context: Context, radius: Float, centerX: Float, centerY: Float) : View(context) {
-        private val paint = Paint().apply {
-            color = Color.parseColor("#FF3A3A3A")
-            isAntiAlias = true
-        }
-        init {
-            setMinimumSize((radius * 2 + 24).toInt(), (radius * 2 + 24).toInt())
-        }
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            canvas.drawRoundRect(
-                centerX - radius, centerY - radius,
-                centerX + radius, centerY + radius,
-                radius, paint
-            )
-            // PILOT text centred
-            val paintText = Paint().apply {
-                color = Color.WHITE
-                isAntiAlias = true
-                textAlign = Paint.Align.CENTER
-                typeface = Typeface.SANS_SERIF
-            }
-            canvas.drawText("PILOT", centerX, centerY + 8f, paintText)
-        }
-    }
-
-    /** A container view for the pilot pill, handles positioning and expand/collapse. */
-    private static class PillContainer(context: Context, diameter: Float, cutoutRect: Rect) : LinearLayout(context) {
-        init {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding((diameter / 2f).toInt(), (diameter / 2f).toInt(), (diameter / 2f).toInt(), (diameter / 2f).toInt())
-            background = GradientDrawable().apply {
-                color = Color.parseColor("#BB0F0F0F")
-                cornerRadius = diameter / 2f
-                setStroke(1f, Color.parseColor("#FF3A3A"))
-            }
-        }
     }
 
     companion object {
