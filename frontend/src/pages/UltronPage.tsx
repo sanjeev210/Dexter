@@ -18,6 +18,8 @@ import { UltronTour, VOICE } from '../components/UltronTour';
 import { PhoneHud, useBack, type Sheet } from '../components/PhoneHud';
 import { notesSeen, unseenNotes, type Notes } from '../lib/releaseNotes';
 import { PhoneSettings, pageBefore, WhatsNew, type SettingsPage } from '../components/PhoneSettings';
+import { usePhoneTheme } from '../lib/phoneTheme';
+import { modelBadge } from '../lib/phoneUi';
 import { UpdateSheet, useUpdate } from '../components/PhoneUpdate';
 import { LinkQr, PhoneScan } from '../components/PhoneLink';
 import { PhoneSetup, type SetupStep } from '../components/PhoneSetup';
@@ -51,7 +53,7 @@ const CUPS = ['coffee', 'chai', 'tea', 'café', 'Kaffee', 'té', 'चाय']; /
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
 type Look = 'orb' | 'humanoid';
-type Line = { role: 'user' | 'ultron' | 'system'; text: string; meta?: string };
+type Line = { role: 'user' | 'ultron' | 'system'; text: string; meta?: string; at?: number };
 
 const ACCENTS = {
   dexter: { label: 'Dexter', c: '#3ee6ff' },
@@ -97,6 +99,7 @@ export type Settings = {
   bargeIn: boolean; // talking while Ultron speaks interrupts it
   look: Look; // phone: what Ultron opens with; by voice or the button it changes until you close it
   orb: 'neural' | 'classic'; // neural = v3 particle orb (WebGL), classic = filament web
+  theme: 'system' | 'light' | 'dark'; // phone appearance; 'system' follows Android
 };
 
 const DEFAULTS: Settings = {
@@ -118,6 +121,7 @@ const DEFAULTS: Settings = {
   bargeIn: true,
   look: 'orb',
   orb: 'neural',
+  theme: 'system',
 };
 
 const LOCAL_MODEL = 'qwen3.5:2b';
@@ -156,6 +160,7 @@ function loadSettings(): Settings {
     if (saved.accent === 'ultron') saved.accent = 'dexter';
     // An older build saved the humanoid as an orb style; it is a separate look now.
     if (saved.orb !== 'neural' && saved.orb !== 'classic') delete saved.orb;
+    if (saved.theme !== 'system' && saved.theme !== 'light' && saved.theme !== 'dark') delete saved.theme;
     // Phone, once: everyone starts with the neural orb, then chooses their own default in Settings.
     if (onPhone() && !saved.look) Object.assign(saved, { look: 'orb', orb: 'neural' });
     return { ...DEFAULTS, ...saved };
@@ -284,6 +289,7 @@ export function UltronPage() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const phoneTheme = usePhoneTheme(settings.theme, onPhone());
   const [showSettings, setShowSettings] = useState(false);
   const [settingsPage, setSettingsPage] = useState<SettingsPage>('menu'); // phone
   // First run: the setup tour (step VOICE records the owner's voice). null = closed.
@@ -373,6 +379,25 @@ export function UltronPage() {
   }, []);
 
   const [phase, setPhase] = useState<Phase>('idle');
+  // The state the orb is really showing; the phone HUD mirrors it instead of guessing from phase.
+  const [orbState, setOrbState] = useState<OrbState>('idle');
+  const [gemmaReady, setGemmaReady] = useState(false);
+  useEffect(() => {
+    if (!onPhone()) return;
+    let alive = true;
+    const look = () =>
+      void gemmaState()
+        .then((g) => {
+          if (alive) setGemmaReady(g.state === 'ready');
+        })
+        .catch(() => undefined);
+    look();
+    const id = setInterval(look, 4000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, []);
   useEffect(() => {
     if (!flying || phase !== 'idle') return;
     const quiet = setTimeout(() => setFlying(false), 5 * 60_000);
@@ -401,7 +426,7 @@ export function UltronPage() {
     if (onPhone()) setLinkState(ok ? 'synced' : 'standalone');
     // Shared chat: show where you left off (on the PC or the phone), and remember it.
     const past = await fetchHistory();
-    setLog((l) => (l.length ? l : past.map((e) => ({ role: e.role, text: e.text, meta: e.from === 'phone' ? 'phone' : undefined }))));
+    setLog((l) => (l.length ? l : past.map((e) => ({ role: e.role, text: e.text, meta: e.from === 'phone' ? 'phone' : undefined, at: Math.round(e.ts * 1000) }))));
     const fresh = Number(localStorage.getItem(FRESH_KEY) || 0); // "new conversation"
     if (!historyRef.current.length)
       historyRef.current = past.filter((e) => e.ts > fresh).slice(-10).map((e) => ({ role: e.role === 'ultron' ? 'assistant' : 'user', content: e.text }));
@@ -712,7 +737,7 @@ export function UltronPage() {
     setPhase(p);
   }, []);
 
-  const say = useCallback((line: Line) => setLog((l) => [...l.slice(-60), line]), []);
+  const say = useCallback((line: Line) => setLog((l) => [...l.slice(-60), { at: Date.now(), ...line }]), []);
 
   // ---------------------------------------------------------------- recording
   const startRecorder = useCallback(() => {
@@ -1077,12 +1102,21 @@ export function UltronPage() {
       }
       // Instant phone turns: taught tasks, look, routines, memory, commands.
       // Uses prefetched lessons when warm so a direct command never waits on the native store.
+      // An instant phone turn is still a command being executed: the orb shows `tool`
+      // while it runs, then clears (unless a newer turn or interrupt took over).
       const instant = onPhone()
-        ? await instantTurn(text, {
-            linked: isSynced(),
-            still: () => runId === runIdRef.current,
-            signal: abort.signal,
-          })
+        ? await (async () => {
+            orbRef.current.tools = 1;
+            try {
+              return await instantTurn(text, {
+                linked: isSynced(),
+                still: () => runId === runIdRef.current,
+                signal: abort.signal,
+              });
+            } finally {
+              if (runId === runIdRef.current) orbRef.current.tools = 0;
+            }
+          })()
         : null;
       voiceTimer.mark('command_decision');
       if (runId !== runIdRef.current) return;
@@ -1236,7 +1270,7 @@ export function UltronPage() {
         const shown = cleanForSpeech(onPhone() ? full.replace(/\[[^\]]*$/, '') : full, s.creator);
         spokenRef.current = shown;
         replyRef.current = cleanForSpeech(full);
-        setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: shown }]);
+        setLog((l) => [...l.slice(0, -1), { ...l[l.length - 1], role: 'ultron', text: shown }]);
         let m: RegExpMatchArray | null;
         while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
           speak(m[1]);
@@ -1777,6 +1811,17 @@ export function UltronPage() {
       levelRef.current += (Math.min(target, 1) - levelRef.current) * 0.25;
       const lvl = levelRef.current;
 
+      // Resolve the real orb state every frame (also for the classic/humanoid look) so the
+      // phone HUD's label and data-orb-state always match what the pipeline is doing.
+      const o = orbRef.current;
+      const tour = orbDemo ? demoFrame(t / 1000) : null;
+      const state = tour?.state ?? resolveOrbState({ phase: p, effort: o.effort, tools: o.tools, wakeAt: o.wakeAt, doneAt: o.doneAt, errorAt: o.errorAt, now: t });
+      if (state !== orbState) {
+        orbState = state;
+        orbSince = t;
+        setOrbState(state);
+      }
+
       // A phone short of memory takes the graphics away: start again on a new canvas, or the orb stays frozen.
       if (orb?.contextLost) {
         cancelAnimationFrame(raf);
@@ -1790,13 +1835,6 @@ export function UltronPage() {
       }
 
       if (orb && lookRef.current !== 'humanoid') {
-        const o = orbRef.current;
-        const tour = orbDemo ? demoFrame(t / 1000) : null;
-        const state = tour?.state ?? resolveOrbState({ phase: p, effort: o.effort, tools: o.tools, wakeAt: o.wakeAt, doneAt: o.doneAt, errorAt: o.errorAt, now: t });
-        if (state !== orbState) {
-          orbState = state;
-          orbSince = t;
-        }
         const dt = lastT ? (t - lastT) / 1000 : 0;
         lastT = t;
         orb.render({
@@ -1843,6 +1881,7 @@ export function UltronPage() {
 
   // ------------------------------------------------------------------- view
   const accent = ACCENTS[settings.accent].c;
+  const badge = modelBadge(phoneLink, { linked: link === 'synced', pcModel: settings.model, gemmaReady });
   const listening = (!!streamRef.current || phoneEarsRef.current) && phase !== 'idle';
   const statusText = {
     idle: 'Standby',
@@ -1859,7 +1898,9 @@ export function UltronPage() {
   return (
     <div
       className={`jv ${onPhone() ? 'jv-phone' : ''} jv-${phase} jv-look-${shown} ${vision && !onPhone() && visionFloat === 'none' ? 'jv-vision-full' : ''} ${vision && visionFloat === 'app' ? 'jv-vision-mini' : ''}`}
-      style={{ '--acc': accent } as React.CSSProperties}
+      data-theme={onPhone() ? phoneTheme : undefined}
+      // Phone: pass the raw accent so the themed stylesheet can darken it for light mode.
+      style={(onPhone() ? { '--acc-raw': accent } : { '--acc': accent }) as unknown as React.CSSProperties}
     >
       {vision && onPhone() && <PhoneVision cam={cam} onCam={setCam} onExit={() => setVision(false)} onAsk={ask} />}
       {vision && !onPhone() && (
@@ -1910,6 +1951,10 @@ export function UltronPage() {
       {onPhone() ? (
         <PhoneHud
           phase={phase}
+          orbState={orbState}
+          theme={phoneTheme}
+          model={badge}
+          onModel={() => (setSettingsPage('models'), setShowSettings(true))}
           linked={link === 'synced'}
           local={local}
           log={log}
@@ -2440,6 +2485,7 @@ export function UltronPage() {
           onKey={addKey}
           onSupport={() => (setShowSettings(false), setSupport(true))}
           updates={updates}
+          log={log}
         />
       )}
       {showSettings && !onPhone() && (
