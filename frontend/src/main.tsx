@@ -8,6 +8,7 @@ import App from './App';
 import { UltronPage } from './pages/UltronPage';
 import { initApiBase } from './lib/api';
 import { onPhone } from './lib/phone';
+import { applyPhoneTheme, readPhoneTheme } from './lib/phoneTheme';
 import { initAnalytics } from './lib/analytics';
 import { installConsoleCapture } from './lib/errorReport';
 import './index.css';
@@ -29,7 +30,8 @@ function applyTheme() {
   } catch { /* use system default */ }
 }
 
-applyTheme();
+if (onPhone()) applyPhoneTheme(readPhoneTheme());
+else applyTheme();
 
 // Fetch the API base URL from the Tauri backend before rendering.
 // This ensures ULTRON_PORT is defined in one place (the Rust backend).

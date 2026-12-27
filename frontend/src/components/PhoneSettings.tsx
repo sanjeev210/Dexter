@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { ArrowLeft, AudioLines, ChevronRight, CircleHelp, ExternalLink, Heart, KeyRound, MessageSquareText, Monitor, Palette, type LucideIcon } from 'lucide-react';
+import { ArrowLeft, AudioLines, ChevronRight, CircleHelp, Cpu, Download, ExternalLink, Heart, History, KeyRound, MessageSquareText, Monitor, Palette, ShieldCheck, type LucideIcon } from 'lucide-react';
 import { cloudNames, errorText, openKeyPage } from '../lib/brain';
 import type { PhoneLink } from '../lib/phone';
+import { allowPilot } from '../lib/pilot';
+import { onPhoneModels, type PhoneLine } from '../lib/phoneUi';
 import { NOTES, type Notes } from '../lib/releaseNotes';
 import type { License } from '../lib/license';
 import type { Settings } from '../pages/UltronPage';
+import { ConversationHistory } from './ConversationHistory';
 import { OtherAi, PhoneLinkSettings } from './PhoneLink';
 import { GemmaStep, KeyStep, SETUP_CSS, useGemma } from './PhoneSetup';
 import { UpdateRow, type UpdateState } from './PhoneUpdate';
@@ -13,8 +16,13 @@ import { UpdateRow, type UpdateState } from './PhoneUpdate';
  * Settings on the phone, laid out like Android's own: a short menu with the current value under
  * each name, every topic on its own page, and "About and help" last. The PC keeps its drawer.
  */
-export type SettingsPage = 'menu' | 'ai' | 'gemma' | 'other' | 'pc' | 'voice' | 'talk' | 'look' | 'support' | 'about' | 'help' | 'notes';
-const PARENT: Partial<Record<SettingsPage, SettingsPage>> = { gemma: 'ai', other: 'ai', help: 'about', notes: 'about' };
+export type SettingsPage = 'menu' | 'ai' | 'gemma' | 'other' | 'models' | 'downloads' | 'pc' | 'voice' | 'talk' | 'history' | 'look' | 'support' | 'about' | 'permissions' | 'help' | 'notes';
+const PARENT: Partial<Record<SettingsPage, SettingsPage>> = {
+  gemma: 'ai', other: 'ai', models: 'ai', downloads: 'ai',
+  history: 'talk',
+  permissions: 'about',
+  help: 'about', notes: 'about',
+};
 /** Where "back" goes; null closes Settings. */
 export const pageBefore = (page: SettingsPage): SettingsPage | null => (page === 'menu' ? null : PARENT[page] ?? 'menu');
 
@@ -23,15 +31,20 @@ const TITLES: Record<SettingsPage, string> = {
   ai: 'AI and keys',
   gemma: 'Gemma on this phone',
   other: 'Another AI',
+  models: 'Model library',
+  downloads: 'Model downloads',
   pc: 'Your PC',
   voice: 'Voice and language',
   talk: 'Conversation',
+  history: 'Conversation history',
   look: 'Look and theme',
   support: 'Support Dexter',
   about: 'About and help',
+  permissions: 'Permissions and privacy',
   help: 'What you can say',
   notes: 'What’s new',
 };
+const THEMES: [Settings['theme'], string][] = [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']];
 const LANGS: Record<Settings['lang'], string> = {
   'en-IN': 'English (India)',
   'en-GB': 'English (UK)',
@@ -78,6 +91,7 @@ type Props = {
   onKey: (key: string) => Promise<boolean>;
   onSupport: () => void;
   updates: UpdateState;
+  log?: PhoneLine[];
 };
 
 export function PhoneSettings(p: Props) {
@@ -95,6 +109,13 @@ export function PhoneSettings(p: Props) {
   const found = p.updates.update?.version;
   const male = s.kokoroVoice[1] === 'm';
   const voiceName = !p.linked || s.engine !== 'browser' ? (male ? 'Male' : 'Female') : 'Phone voice';
+  const log = p.log ?? [];
+  const models = onPhoneModels(link, gemma?.state === 'ready');
+  const gemmaNow = gemma?.state === 'ready'
+    ? 'Ready, works without internet'
+    : gemma && ['loading', 'waiting', 'checking'].includes(gemma.state)
+      ? `Downloading ${Math.round((gemma.done ?? 0) * 100)}%`
+      : 'Private and free, no key. 2.5 GB';
 
   return (
     <aside ref={body} className="jv-drawer ps" role="dialog" aria-modal="true" aria-labelledby="ps-title">
@@ -124,15 +145,63 @@ export function PhoneSettings(p: Props) {
 
         {page === 'ai' && (
           <>
+            <h3 className="ps-section-title">AI providers</h3>
             <div className="pu ps-pu"><KeyStep link={link} onSave={p.onSave} /></div>
+            <h3 className="ps-section-title">API keys</h3>
+            <p className="jv-hint">Keys stay in Android Keystore on this phone and go only to the service you chose.</p>
             <Card>
-              <Row name="Gemma on this phone" now={gemma?.state === 'ready' ? 'Ready, works without internet' : 'Private and free, no key. 2.5 GB'} onClick={() => go('gemma')} />
+              <Row icon={Cpu} name="Model library" now={models.length ? `${models.length} ${models.length === 1 ? 'model' : 'models'} ready` : 'See what can answer'} onClick={() => go('models')} />
+              <Row icon={Download} name="Model downloads" now={gemmaNow} onClick={() => go('downloads')} />
+              <Row name="Gemma on this phone" now={gemmaNow} onClick={() => go('gemma')} />
               <Row name="Another AI" now={link.cloudKey ? 'Key added' : 'Any service with an OpenAI-style address'} onClick={() => go('other')} />
             </Card>
           </>
         )}
         {page === 'gemma' && <div className="pu ps-pu"><GemmaStep link={link} gemma={gemma} onSave={p.onSave} /></div>}
         {page === 'other' && <OtherAi link={link} onChange={p.onLink} onSave={p.onSave} />}
+        {page === 'models' && (
+          <>
+            <p className="jv-hint">These are the models Dexter can really use right now, in the order it tries them.</p>
+            {p.linked && <p className="ps-banner" role="status">Your PC is answering now. These models are still used when Dexter runs on this phone alone.</p>}
+            <Card>
+              {models.length ? models.map((m, i) => (
+                <div key={`${m.provider}-${m.model}-${i}`} className="ps-row ps-model">
+                  <span className="ps-model-icon" aria-hidden><Cpu size={20} /></span>
+                  <span>
+                    <b>{m.provider}</b>
+                    <small>{m.model}</small>
+                    <span className="ps-badges">
+                      <em className="ps-badge">{m.local ? 'On this phone' : 'Configured'}</em>
+                      {m.local && <em className="ps-badge ps-badge-ok">Private</em>}
+                    </span>
+                  </span>
+                </div>
+              )) : (
+                <div className="ps-text">
+                  <b>No model configured yet</b>
+                  <p>Add a free AI key under AI providers, link your PC, or download Gemma on this phone.</p>
+                </div>
+              )}
+            </Card>
+            <h3 className="ps-section-title">More in Phase 3</h3>
+            <Card>
+              <Soon name="Browse all models" now="Search and compare models from one screen" />
+              <Soon name="Switch models per chat" now="Pick a different model without changing your settings" />
+            </Card>
+          </>
+        )}
+        {page === 'downloads' && (
+          <>
+            <h3 className="ps-section-title">Gemma on this phone</h3>
+            <div className="pu ps-pu"><GemmaStep link={link} gemma={gemma} onSave={p.onSave} /></div>
+            <h3 className="ps-section-title">More in Phase 3</h3>
+            <Card>
+              <Soon name="More on-device models" now="Download additional private models with pause and resume" />
+              <Soon name="Download over mobile data" now="Choose Wi‑Fi only or mobile data for each download" />
+            </Card>
+            <p className="jv-hint">Gemma needs about 2.5 GB free and works best on Wi‑Fi. You can leave Dexter while it downloads.</p>
+          </>
+        )}
 
         {page === 'pc' && (
           <>
@@ -212,11 +281,24 @@ export function PhoneSettings(p: Props) {
                 <Switch name="ADHD mode" now="Short answers, the next step first, one step at a time. Kept on your PC" on={p.adhd} onFlip={p.onAdhd} />
               </Card>
             )}
+            <Card>
+              <Row icon={History} name="Conversation history" now={log.length ? `${log.length} messages in this session` : 'See what you and Dexter talked about'} onClick={() => go('history')} />
+            </Card>
           </>
         )}
+        {page === 'history' && <ConversationHistory lines={log} />}
 
         {page === 'look' && (
           <>
+            <fieldset>
+              <legend>Appearance <output>{THEMES.find(([t]) => t === s.theme)?.[1] ?? 'System'}</output></legend>
+              <div className="ph-tabs ps-theme" role="group" aria-label="Appearance">
+                {THEMES.map(([t, label]) => (
+                  <button key={t} type="button" data-theme-option={t} aria-pressed={s.theme === t} onClick={() => update({ theme: t })}>{label}</button>
+                ))}
+              </div>
+              <p className="jv-hint">System follows your phone’s light or dark setting. Your choice is saved with your other settings.</p>
+            </fieldset>
             <fieldset>
               <legend>Your default look</legend>
               <Card>
@@ -250,11 +332,31 @@ export function PhoneSettings(p: Props) {
               <p className="ps-ident-sub">Open source, by Nitish and contributors.</p>
             </section>
             <Card>
+              <Row icon={ShieldCheck} name="Permissions and privacy" now="What Dexter can use, and what stays on your phone" onClick={() => go('permissions')} />
               <Row name="What’s new" now="What changed in each version" onClick={() => go('notes')} />
               <Row name="What you can say" now="Examples for everything Dexter does" onClick={() => go('help')} />
             </Card>
             <Links from={[['problem', 'Report a problem', 'Opens GitHub. Never post your AI keys'], ['privacy', 'Privacy', 'What leaves your phone, and where it goes'], ['star', 'Source code', 'Open source, by Nitish and contributors'], ['credits', 'Credits', 'The projects Pilot builds on']]} />
             <Reset onReset={p.onReset} />
+          </>
+        )}
+        {page === 'permissions' && (
+          <>
+            <p className="jv-hint">Android asks for each permission only when Dexter needs it. You can change any of them later in Android Settings; nothing here is a fake toggle.</p>
+            <Card>
+              <Perm name="Microphone" now="Used only when you tap Talk, use the wake word, or start voice setup. Speech becomes text, and your question goes only to the AI you chose." />
+              <Perm name="Camera" now="Open only while you use the camera or scan your PC’s code. A picture is sent only with the question you ask, never as a video." />
+              <Perm name="Alarms and timers" now="Dexter hands alarms, timers and reminders to Android’s clock app, so they ring on time even after a restart." />
+              <Perm name="Accessibility" now="Pilot uses Dexter’s accessibility service to read the screen and tap for you, only while Pilot is switched on. It asks before sending, buying or deleting and never types passwords." />
+              <Perm name="Internet" now="Used for your chosen cloud AI providers, app updates, and linking to your PC. Requests go only to services you configured." />
+            </Card>
+            <button type="button" className="jv-reset jv-go ps-btn" onClick={() => void allowPilot()}>Open Accessibility settings</button>
+            <Card>
+              <Perm name="Android Keystore" now="AI keys and the PC pairing key are stored with Android Keystore (AES-256-GCM) on this phone, never in plain text." />
+              <Perm name="Privacy" now="Your conversations, memory and settings stay on this phone unless you send a question to an AI provider. Nothing is sold or shared." />
+              <Perm name="No analytics" now="Dexter has no analytics or advertising SDK." />
+            </Card>
+            <Links from={[['privacy', 'Full privacy write-up', 'What leaves your phone, and where it goes']]} />
           </>
         )}
         {page === 'help' && (
@@ -300,6 +402,20 @@ export function WhatsNew({ notes, onClose }: { notes: Notes; onClose: () => void
 
 const Changes = ({ notes }: { notes: Notes }) => notes.items.map(([name, text]) => <div key={name} className="ps-text"><b>{name}</b><p>{text}</p></div>);
 const Card = ({ children }: { children: ReactNode }) => <div className="ps-card">{children}</div>;
+
+/** A future capability is shown plainly as unavailable: no button, no switch, no fake control. */
+function Soon({ name, now }: { name: string; now: string }) {
+  return (
+    <div className="ps-row ps-soon" aria-disabled="true">
+      <span><b>{name}</b><small>{now}</small></span>
+      <em className="ps-badge ps-badge-soft">Coming soon · Phase 3</em>
+    </div>
+  );
+}
+
+function Perm({ name, now }: { name: string; now: string }) {
+  return <div className="ps-text ps-perm"><b>{name}</b><p>{now}</p></div>;
+}
 
 function Row({ icon: Icon, name, now, dot, out, onClick }: { icon?: LucideIcon; name: string; now: string; dot?: boolean; out?: boolean; onClick: () => void }) {
   return (
@@ -355,7 +471,7 @@ function Reset({ onReset }: { onReset: () => void }) {
     );
   return (
     <div className="ps-ask" role="alertdialog" aria-label="Reset settings?">
-      <p>Voice, language, conversation, look and colour go back to how they came. Your AI keys, PC link and memory stay.</p>
+      <p>Voice, language, conversation, look, theme and colour go back to how they came. Your AI keys, PC link and memory stay.</p>
       <button className="jv-reset jv-go" onClick={() => (onReset(), setStep('done'))}>Yes, reset</button>
       <button className="jv-reset" autoFocus onClick={() => setStep('')}>Cancel</button>
     </div>
@@ -388,40 +504,61 @@ function Support({ supporter, onKey, onSupport }: { supporter: Props['supporter'
 }
 
 const CSS = `
-.jv-phone .jv-drawer.ps{position:fixed;inset:0;z-index:10;display:block;color-scheme:dark;padding-top:0;animation:ps-in .22s cubic-bezier(.2,.8,.2,1)}
-.ps-head{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:8px;max-width:640px;margin:0 auto;padding:max(env(safe-area-inset-top),36px) 0 14px;background:#050810}
-.ps-head .ph-ico{flex:none;margin-left:-10px}
-.jv-phone .ps-head h2{flex:1;min-width:0;line-height:1.15;outline:none;overflow-wrap:anywhere}
-.ps-page{display:flex;flex-direction:column;gap:22px;max-width:640px;margin:0 auto;padding-top:6px;animation:ps-in .22s cubic-bezier(.2,.8,.2,1)}
-@keyframes ps-in{from{opacity:0;transform:translateX(24px)}}
-.ps-card{overflow:hidden;border:1px solid var(--edge);border-radius:24px;background:#0a1020}
+.jv-phone .jv-drawer.ps{position:fixed;inset:0;z-index:10;display:block;color-scheme:inherit;padding:0;background:var(--bg);color:var(--text);animation:ps-in .22s cubic-bezier(.2,.8,.2,1)}
+.ps-head{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:8px;max-width:640px;margin:0 auto;padding:max(env(safe-area-inset-top),34px) 16px 12px;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(16px);border-bottom:1px solid color-mix(in srgb,var(--edge) 60%,transparent)}
+.ps-head .ph-ico{flex:none;margin-left:-6px}
+.jv-phone .ps-head h2{flex:1;min-width:0;margin:0;font:500 26px/1.15 "Geist Variable",sans-serif;letter-spacing:-.02em;color:var(--text);text-transform:none;outline:none;overflow-wrap:anywhere}
+.ps-page{display:flex;flex-direction:column;gap:20px;max-width:640px;margin:0 auto;padding:16px 16px max(env(safe-area-inset-bottom),32px);animation:ps-in .22s cubic-bezier(.2,.8,.2,1)}
+@keyframes ps-in{from{opacity:0;transform:translateX(20px)}}
+.ps-section-title{margin:4px 4px -10px;font:600 11px/1.3 "Geist Variable",sans-serif;letter-spacing:.16em;text-transform:uppercase;color:var(--dim)}
+.ps-card{overflow:hidden;border:1px solid var(--edge);border-radius:24px;background:var(--surface);box-shadow:0 8px 28px rgba(0,0,0,.14)}
 .ps-card>*+*{border-top:1px solid var(--edge)}
 .ps-ident p{margin:0 0 6px;font-size:16px;line-height:1.5;color:var(--text)}.ps-ident b{font-weight:600}
 .ps-ident-sub{font-size:14px;line-height:1.4;color:var(--muted)}
-.jv-phone .jv-drawer .ps-row{display:flex;flex-direction:row;align-items:center;gap:18px;width:100%;min-height:72px;padding:12px 18px;border-width:0;background:none;color:var(--text);text-align:left;font:400 16px/1.35 "Geist Variable",sans-serif}
+.jv-phone .jv-drawer .ps-row{display:flex;flex-direction:row;align-items:center;gap:16px;width:100%;min-height:72px;padding:12px 18px;border-width:0;border-radius:0;background:none;color:var(--text);text-align:left;font:400 16px/1.35 "Geist Variable",sans-serif}
 .ps-card>.ps-row+.ps-row{border-top:1px solid var(--edge)!important}
-.ps-row:active{background:rgba(255,255,255,.07)}
+.ps-row:active{background:color-mix(in srgb,var(--acc) 8%,transparent)}
 .ps-row:focus-visible{outline-offset:-3px}
-.ps-row>svg{flex:none;color:var(--muted)}.ps-row>svg:first-child{color:color-mix(in srgb,var(--acc) 62%,#fff)}
-.ps-row span{flex:1;min-width:0}.ps b,.ps-new b{font-weight:500}.ps-row b{display:block;font-size:17px}
+.ps-row>svg{flex:none;color:var(--muted)}.ps-row>svg:first-child{color:color-mix(in srgb,var(--acc) 66%,var(--text))}
+.ps-row span{flex:1;min-width:0}.ps b,.ps-new b{font-weight:500}.ps-row b{display:block;font-size:17px;line-height:1.35}
 .ps small{display:block;margin-top:2px;font-size:14px;line-height:1.4;color:var(--muted);overflow-wrap:anywhere}
 .ps small.on{color:var(--text)}.ps small.on::before{content:"";display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:var(--acc)}
-.ps legend output{float:none;margin-left:10px;font-size:15px;font-weight:400;color:var(--muted)}
+.ps legend{display:flex;align-items:baseline;gap:10px;width:100%}
+.ps legend output{float:none;margin-left:auto;font-size:14px;font-weight:400;color:var(--muted)}
 .ps-pick{display:flex;flex-direction:column;gap:8px;font-size:15px;color:var(--muted)}
 .ps-pick .ph-tabs button,.ps .pl-mode button{min-width:0;padding-inline:8px;overflow-wrap:anywhere}
+.ps-theme{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;width:100%;padding:4px;border:1px solid var(--edge);border-radius:20px;background:var(--surface);overflow:visible}
+.ps-theme button{min-height:48px;border:0;border-radius:16px;background:none;color:var(--muted);font:500 15px "Geist Variable",sans-serif;transition:background .2s,color .2s}
+.ps-theme button[aria-pressed=true]{background:var(--text);color:var(--bg-deep);box-shadow:0 2px 8px rgba(0,0,0,.15)}
 .ps input[type=radio]{flex:none;width:24px;height:24px;margin:0;accent-color:var(--acc)}
-.ps-text{padding:16px 18px;font-size:16px;line-height:1.45}.ps-text b{font-size:17px}
+.ps-text{padding:16px 18px;font-size:16px;line-height:1.45;color:var(--text)}.ps-text b{font-size:17px}
 .ps-text p{margin:4px 0 0;color:var(--muted);text-wrap:pretty}.ps-text q{display:block;margin-top:8px;color:var(--text)}
 .ps h3{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px;margin:0 0 10px;font:500 18px/1.3 "Geist Variable",sans-serif;color:var(--text)}
 .ps h3 small{margin:0}
 .ps form,.ps-ask{display:flex;flex-direction:column;gap:14px}.ps-ask p{margin:0;font-size:16px;line-height:1.45;color:var(--text)}
-.ps .jv-hint{margin:0}.ps .jv-reset{flex:none}
+.ps .jv-hint{margin:0;padding:0 2px;color:var(--muted)}.ps .jv-reset{flex:none}
 .jv-phone .jv-drawer .pu.ps-pu{position:static;padding:0;overflow:visible;background:none}
+/* model library, downloads, permissions, history */
+.ps-banner{margin:0;padding:12px 16px;border:1px solid color-mix(in srgb,var(--acc) 34%,var(--edge));border-radius:18px;background:color-mix(in srgb,var(--acc) 9%,var(--surface));font-size:14px;line-height:1.45;color:var(--text)}
+.ps-model{align-items:flex-start!important;min-height:0!important;padding:16px 18px!important;background:none!important}
+.ps-row>.ps-model-icon{flex:none!important;display:grid!important;place-items:center;width:40px;height:40px;border-radius:14px;color:var(--acc)!important;background:color-mix(in srgb,var(--acc) 12%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--acc) 24%,transparent)}
+.ps-badges{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.ps-badge{flex:none;display:inline-flex;align-items:center;min-height:24px;padding:0 9px;border-radius:999px;background:color-mix(in srgb,var(--acc) 12%,transparent);color:color-mix(in srgb,var(--acc) 76%,var(--text));font:600 11px/1 "Geist Variable",sans-serif;font-style:normal;letter-spacing:.04em;white-space:nowrap}
+.ps-badge-ok{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}
+.ps-badge-soft{flex:none;background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--muted)}
+.ps-soon{gap:14px!important;min-height:0!important;padding:15px 18px!important;background:none!important}
+.ps-soon b{color:var(--muted)}
+.ps-soon small{margin-top:3px}
+.ps-perm{padding:15px 18px}
+.ps-btn{width:100%;min-height:52px;border-radius:26px}
+.jv-phone .ps .jv-reset{min-height:50px}
+.jv-phone .ps .ch{padding-top:2px}
 .jv-phone .ps-new{height:auto;max-height:86dvh;padding:28px 0 max(env(safe-area-inset-bottom),20px)}
 .ps-new h2{margin:0;padding:0 24px 8px;font:400 26px/1.2 "Geist Variable",sans-serif;letter-spacing:-.02em}
 .ps-scroll{flex:1;min-height:0;overflow-y:auto;padding:0 6px;margin-bottom:14px}.ps-scroll>*+*{border-top:1px solid var(--edge)}
 .ps-new .ph-start{flex:none}
 /* narrow phones, big text: the colours wrap */
 .jv-phone .ps .jv-swatches{flex-wrap:wrap;justify-content:flex-start;gap:12px}
+@media (max-width:359px){.ps-head{padding-inline:12px}.jv-phone .ps-head h2{font-size:22px}.ps-page{padding-inline:12px}.jv-phone .jv-drawer .ps-row{gap:12px;padding-inline:14px}.ps-theme button{font-size:14px}}
 @media (prefers-reduced-motion:reduce){.jv-phone .jv-drawer.ps,.ps-page{animation:none}}
 `;
