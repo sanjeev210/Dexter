@@ -162,7 +162,7 @@ export function PhoneHud(p: {
 
       <header className="ph-top">
         <div className="ph-id">
-          <b>DEXTER</b>
+          <b><img className="ph-logo" src="/dexter-mark.png" alt="" aria-hidden />DEXTER</b>
           <span className={p.linked ? 'on' : ''}>{p.linked ? 'Linked to your PC' : 'Standalone'}</span>
         </div>
         <div className="ph-actions">
@@ -375,7 +375,7 @@ const CSS = `
 .ph-top{flex:none;display:flex;align-items:center;gap:8px;padding:4px 10px 6px 20px}
 .ph-id{flex:1;min-width:0}
 .ph-id b{display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px;letter-spacing:.24em;color:var(--text)}
-.ph-id b::before{content:"";width:8px;height:8px;border-radius:2px;background:linear-gradient(140deg,var(--acc-raw),var(--warm));box-shadow:0 0 10px color-mix(in srgb,var(--acc-raw) 60%,transparent);transform:rotate(45deg)}
+.ph-logo{flex:none;width:22px;height:22px;padding:2px;border-radius:6px;background:#050507;box-shadow:inset 0 0 0 1px var(--edge),0 0 10px rgba(0,0,0,.35)}
 .ph-id span{display:flex;align-items:center;gap:7px;margin-top:4px;font-size:12px;letter-spacing:.02em;color:var(--muted)}
 .ph-id span::before{content:"";width:6px;height:6px;border-radius:50%;border:1.5px solid var(--muted)}
 .ph-id span.on::before{border-color:var(--ok);background:var(--ok);box-shadow:0 0 8px color-mix(in srgb,var(--ok) 60%,transparent)}

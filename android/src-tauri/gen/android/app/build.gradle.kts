@@ -69,6 +69,32 @@ rust {
     rootDirRel = "../../../"
 }
 
+// Dexter branding: extra copies of successful APK builds (Dexter.apk / Dexter-debug.apk).
+// Additive only: Tauri/cargo-mobile2's own outputs keep their names and paths, and the
+// copies run in doLast, so they happen only after the assemble task succeeded.
+val dexterApkDir = layout.buildDirectory.dir("outputs/apk/dexter")
+tasks.configureEach {
+    val match = Regex("^assemble(.+)(Debug|Release)$").matchEntire(name) ?: return@configureEach
+    val flavor = match.groupValues[1].replaceFirstChar { it.lowercase() }
+    val buildType = match.groupValues[2].replaceFirstChar { it.lowercase() }
+    val apkName = if (buildType == "release") "Dexter.apk" else "Dexter-$buildType.apk"
+    val srcDir = layout.buildDirectory.dir("outputs/apk/$flavor/$buildType")
+    val destDir = dexterApkDir
+    doLast {
+        val apks = srcDir.get().asFile.listFiles { f -> f.isFile && f.extension == "apk" } ?: return@doLast
+        for (apk in apks) {
+            val flavorDir = destDir.get().dir(flavor).asFile
+            flavorDir.mkdirs()
+            apk.copyTo(java.io.File(flavorDir, apkName), overwrite = true)
+            if (flavor == "universal") {
+                val top = destDir.get().asFile
+                top.mkdirs()
+                apk.copyTo(java.io.File(top, apkName), overwrite = true)
+            }
+        }
+    }
+}
+
 dependencies {
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")

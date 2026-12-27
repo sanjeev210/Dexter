@@ -104,6 +104,23 @@ export function Sidebar() {
             >
               <PanelLeftClose size={18} />
             </button>
+            <div className="flex items-center gap-2 min-w-0 px-1" aria-label="Dexter">
+              <img
+                src="/dexter-mark.png"
+                alt=""
+                aria-hidden="true"
+                width={22}
+                height={22}
+                className="shrink-0 rounded-md"
+                style={{ background: '#050507', padding: 2, boxShadow: 'inset 0 0 0 1px var(--color-border)' }}
+              />
+              <span
+                className="truncate text-[13px] font-semibold"
+                style={{ color: 'var(--color-text)', letterSpacing: '0.24em' }}
+              >
+                DEXTER
+              </span>
+            </div>
             <div className="flex items-center gap-1">
               <button
                 onClick={() => updateSettings({ theme: nextTheme })}
