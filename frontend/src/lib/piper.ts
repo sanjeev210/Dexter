@@ -7,7 +7,7 @@
  */
 
 export type PiperLanguage = 'en' | 'hi';
-export type PiperPhase = 'download' | 'extract' | 'ready' | 'error';
+export type PiperPhase = 'download' | 'extract' | 'load' | 'ready' | 'error';
 
 export type PiperProgress = {
   language: PiperLanguage;
@@ -16,6 +16,12 @@ export type PiperProgress = {
   total?: number;
   percent?: number;
   message?: string;
+};
+
+export type PiperNotice = {
+  text: string;
+  live: boolean;
+  canRetry: boolean;
 };
 
 export type PiperVoiceState = {
@@ -64,7 +70,7 @@ export function isPiperProgress(value: unknown): value is PiperProgress {
   const p = value as Partial<PiperProgress>;
   return (
     (p.language === 'en' || p.language === 'hi') &&
-    (p.phase === 'download' || p.phase === 'extract' || p.phase === 'ready' || p.phase === 'error')
+    (p.phase === 'download' || p.phase === 'extract' || p.phase === 'load' || p.phase === 'ready' || p.phase === 'error')
   );
 }
 
@@ -80,7 +86,17 @@ export function piperProgressText(p: PiperProgress): string {
     return `Downloading offline ${model.label} voice… ${pct}%`;
   }
   if (p.phase === 'extract') return `Preparing offline ${model.label} voice…`;
+  if (p.phase === 'load') return `Loading offline ${model.label} voice…`;
   if (p.phase === 'ready') return `Offline ${model.label} voice is ready.`;
   const reason = p.message ? ` (${p.message})` : '';
   return `Couldn't use the offline ${model.label} voice${reason}; using Android's voice.`;
+}
+
+/** What to show in the HUD while Piper prepares or after it fails. */
+export function piperNotice(p: PiperProgress): PiperNotice {
+  return {
+    text: piperProgressText(p),
+    live: p.phase === 'download' || p.phase === 'extract' || p.phase === 'load',
+    canRetry: p.phase === 'error',
+  };
 }

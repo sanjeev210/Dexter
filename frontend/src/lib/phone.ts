@@ -224,7 +224,7 @@ export async function piperStatus(): Promise<Record<'en' | 'hi', PiperVoiceState
   return invoke<Record<'en' | 'hi', PiperVoiceState>>('plugin:ultronvoice|piperStatus');
 }
 
-/** Start downloading an offline Piper voice now (speaking does this on demand too). */
+/** Start or retry preparing an offline Piper voice now (speaking also prepares it in the background). */
 export async function downloadPiper(lang: 'en' | 'hi'): Promise<void> {
   await invoke('plugin:ultronvoice|downloadPiper', { lang });
 }

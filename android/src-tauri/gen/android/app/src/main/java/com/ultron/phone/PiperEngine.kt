@@ -13,30 +13,158 @@ import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.Callable
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Runs a downloaded Piper voice fully offline: piper-phonemize (espeak-ng) turns
  * text into phoneme ids, sherpa-onnx's VITS model generates PCM, and AudioTrack
- * plays it. Any failure throws so VoicePlugin can fall back to Android TTS.
+ * plays it. Model loading is bounded by a timeout; any failure throws so
+ * VoicePlugin can fall back to Android TTS.
  */
 class PiperEngine(context: Context) {
     private val appContext = context.applicationContext
-    private val lock = Any()
+    private val stateLock = Any()
+    private val loadLock = Any()
+    private val speakLock = Any()
+    private val loadExecutor = Executors.newCachedThreadPool { runnable ->
+        Thread(runnable, "dexter-piper-load").apply { isDaemon = true }
+    }
     private var tts: OfflineTts? = null
     private var loadedLanguage: String? = null
     private var phonemizerReady = false
+    @Volatile private var closed = false
 
     @Volatile private var stopGeneration = 0
     @Volatile private var activeTrack: AudioTrack? = null
 
-    /** Synthesize and play one sentence. Returns normally when playback finished or was stopped. */
-    fun speak(text: String, spec: PiperModelSpec, modelDir: File, rate: Float) {
+    /** Download-independent model load, bounded so a stuck native initializer cannot hold preparation forever. */
+    fun prepare(spec: PiperModelSpec, modelDir: File, timeoutMs: Long) {
+        if (closed) throw IOException("offline voice engine is closed")
+        synchronized(loadLock) {
+            if (closed) throw IOException("offline voice engine is closed")
+            val existing = synchronized(stateLock) {
+                if (loadedLanguage == spec.language) tts else null
+            }
+            if (existing != null) return
+
+            val built = buildWithTimeout(spec, modelDir, timeoutMs)
+            val old = synchronized(stateLock) {
+                if (closed) {
+                    null
+                } else {
+                    val previous = tts
+                    tts = built
+                    loadedLanguage = spec.language
+                    previous
+                }
+            }
+            if (closed) {
+                runCatching { built.release() }
+                throw IOException("offline voice engine is closed")
+            }
+            if (old != null && old !== built) {
+                synchronized(speakLock) { runCatching { old.release() } }
+            }
+        }
+    }
+
+    private fun buildWithTimeout(spec: PiperModelSpec, modelDir: File, timeoutMs: Long): OfflineTts {
+        val cancelled = AtomicBoolean(false)
+        val future: Future<OfflineTts> = loadExecutor.submit(Callable {
+            val built = buildEngine(spec, modelDir)
+            if (cancelled.get()) {
+                runCatching { built.release() }
+                throw CancellationException("model load cancelled")
+            }
+            built
+        })
+        return try {
+            future.get(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+        } catch (e: TimeoutException) {
+            cancelled.set(true)
+            future.cancel(true)
+            throw IOException("offline voice model load timed out")
+        } catch (e: InterruptedException) {
+            cancelled.set(true)
+            future.cancel(true)
+            Thread.currentThread().interrupt()
+            throw IOException("offline voice model load interrupted", e)
+        } catch (e: CancellationException) {
+            cancelled.set(true)
+            throw IOException("offline voice model load cancelled", e)
+        } catch (e: ExecutionException) {
+            val cause = e.cause
+            when (cause) {
+                is IOException -> throw cause
+                is CancellationException -> throw IOException("offline voice model load cancelled", cause)
+                else -> throw IOException(cause?.message ?: "could not load offline voice model", cause)
+            }
+        }
+    }
+
+    private fun buildEngine(spec: PiperModelSpec, modelDir: File): OfflineTts {
+        synchronized(stateLock) {
+            if (!phonemizerReady) {
+                // espeak_Initialize returns the sample rate (> 0) on success, -1 on failure.
+                if (piperPhonemizeInitialize(appContext) <= 0) {
+                    throw IOException("could not load espeak-ng data")
+                }
+                phonemizerReady = true
+            }
+        }
+        val config = OfflineTtsConfig(
+            model = OfflineTtsModelConfig(
+                vits = OfflineTtsVitsModelConfig(
+                    model = File(modelDir, spec.modelFile).absolutePath,
+                    tokens = File(modelDir, spec.tokensFile).absolutePath,
+                ),
+                numThreads = 2,
+                debug = false,
+                provider = "cpu",
+            ),
+            maxNumSentences = 1,
+            silenceScale = 0.2f,
+        )
+        return OfflineTts(assetManager = null, config = config)
+    }
+
+    /**
+     * Synthesize and play one sentence from the already-prepared model. Returns
+     * normally when playback finished, was stopped, or [isActive] became false.
+     */
+    fun speak(
+        text: String,
+        spec: PiperModelSpec,
+        modelDir: File,
+        rate: Float,
+        timeoutMs: Long = PiperTimeouts().modelLoadMs,
+        isActive: () -> Boolean = { true },
+    ) {
         val generation = stopGeneration
-        val engine = ensureEngine(spec, modelDir)
-        if (generation != stopGeneration) return
-        val audio = synthesize(engine, text, spec, rate, generation)
-        if (generation != stopGeneration) return
-        play(audio.samples, audio.sampleRate, generation)
+        if (!isActive() || generation != stopGeneration) return
+        val engine = synchronized(stateLock) { tts?.takeIf { loadedLanguage == spec.language } }
+            ?: run {
+                prepare(spec, modelDir, timeoutMs)
+                synchronized(stateLock) {
+                    tts?.takeIf { loadedLanguage == spec.language }
+                        ?: throw IOException("offline voice model is not loaded")
+                }
+            }
+        if (!isActive() || generation != stopGeneration) return
+        synchronized(speakLock) {
+            if (!isActive() || generation != stopGeneration) return
+            val audio = synthesize(engine, text, spec, rate, generation, isActive)
+            if (!isActive() || generation != stopGeneration) return
+            play(audio.samples, audio.sampleRate, generation, isActive)
+        }
     }
 
     /** Stop current playback and abort any in-flight synthesis. */
@@ -53,45 +181,21 @@ class PiperEngine(context: Context) {
     }
 
     fun release() {
+        closed = true
         stop()
-        synchronized(lock) {
-            tts?.release()
+        loadExecutor.shutdownNow()
+        val old = synchronized(stateLock) {
+            val previous = tts
             tts = null
             loadedLanguage = null
+            previous
+        }
+        if (old != null) {
+            synchronized(speakLock) { runCatching { old.release() } }
         }
     }
 
-    private fun ensureEngine(spec: PiperModelSpec, modelDir: File): OfflineTts = synchronized(lock) {
-        val current = tts
-        if (current != null && loadedLanguage == spec.language) return current
-        current?.release()
-        tts = null
-        loadedLanguage = null
-        if (!phonemizerReady) {
-            // espeak_Initialize returns the sample rate (> 0) on success, -1 on failure.
-            if (piperPhonemizeInitialize(appContext) <= 0) {
-                throw IllegalStateException("Could not load espeak-ng data")
-            }
-            phonemizerReady = true
-        }
-        val config = OfflineTtsConfig(
-            model = OfflineTtsModelConfig(
-                vits = OfflineTtsVitsModelConfig(
-                    model = File(modelDir, spec.modelFile).absolutePath,
-                    tokens = File(modelDir, spec.tokensFile).absolutePath,
-                ),
-                numThreads = 2,
-                debug = false,
-                provider = "cpu",
-            ),
-            maxNumSentences = 1,
-            silenceScale = 0.2f,
-        )
-        val built = OfflineTts(assetManager = null, config = config)
-        tts = built
-        loadedLanguage = spec.language
-        built
-    }
+    private data class Audio(val samples: FloatArray, val sampleRate: Int)
 
     private fun synthesize(
         engine: OfflineTts,
@@ -99,7 +203,8 @@ class PiperEngine(context: Context) {
         spec: PiperModelSpec,
         rate: Float,
         generation: Int,
-    ) = synchronized(lock) {
+        isActive: () -> Boolean,
+    ): Audio {
         val result = piperPhonemizeText(text, spec.phonemizerVoice)
             ?: throw IllegalStateException("Could not phonemize text")
         val phonemes = try {
@@ -112,14 +217,15 @@ class PiperEngine(context: Context) {
             phonemeCodepoints = phonemes,
             speed = rate.coerceIn(0.5f, 2f),
         )
-        // The callback lets Stop abort a sentence that is still being generated.
-        engine.generateWithConfigAndCallback(text = "", config = config) {
-            if (generation == stopGeneration) 1 else 0
+        // The callback lets Stop/timeout abort a sentence that is still being generated.
+        val audio = engine.generateWithConfigAndCallback(text = "", config = config) {
+            if (!isActive() || generation != stopGeneration) 1 else 0
         }
+        return Audio(audio.samples, audio.sampleRate)
     }
 
-    private fun play(samples: FloatArray, sampleRate: Int, generation: Int) {
-        if (samples.isEmpty() || generation != stopGeneration) return
+    private fun play(samples: FloatArray, sampleRate: Int, generation: Int, isActive: () -> Boolean) {
+        if (samples.isEmpty() || !isActive() || generation != stopGeneration) return
         val bufferBytes = AudioTrack.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
@@ -146,7 +252,7 @@ class PiperEngine(context: Context) {
         try {
             track.play()
             var offset = 0
-            while (offset < samples.size && generation == stopGeneration) {
+            while (offset < samples.size && isActive() && generation == stopGeneration) {
                 val count = minOf(4096, samples.size - offset)
                 val written = track.write(samples, offset, count, AudioTrack.WRITE_BLOCKING)
                 if (written <= 0) break
@@ -154,7 +260,7 @@ class PiperEngine(context: Context) {
             }
             // Let the audio still in AudioTrack's buffer finish before releasing it.
             val deadline = SystemClock.elapsedRealtime() + (samples.size * 1000L / sampleRate) + 1_000L
-            while (generation == stopGeneration && SystemClock.elapsedRealtime() < deadline) {
+            while (isActive() && generation == stopGeneration && SystemClock.elapsedRealtime() < deadline) {
                 val position = runCatching { track.playbackHeadPosition }.getOrDefault(0)
                 if (position >= samples.size) break
                 Thread.sleep(10)
