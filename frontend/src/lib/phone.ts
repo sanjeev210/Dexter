@@ -15,6 +15,7 @@ import { authHeaders, isTauri } from './api';
 import { copyPcKeys, type Paid, type Provider } from './brain';
 import { parseTailnetAddress } from './qr';
 import { getLinkSecrets, LINK_SECRET_KEYS, saveLinkSecrets, useVault, type LinkSecrets } from './vault';
+import { isPiperProgress, type PiperProgress, type PiperVoiceState } from './piper';
 
 export type PhoneLink = {
   address: string; // https://my-pc.tail1234.ts.net (from Settings on the PC)
@@ -203,6 +204,29 @@ export async function speakNative(text: string, lang: string, male: boolean, rat
 
 export function stopNative(): void {
   void invoke('plugin:ultronvoice|stop').catch(() => undefined);
+}
+
+/** Live progress while the offline Piper voice downloads/prepares on the phone. */
+export async function onPiperProgress(handler: (progress: PiperProgress) => void): Promise<() => void> {
+  let active = true;
+  const listener = await addPluginListener<unknown>('ultronvoice', 'piperProgress', (payload) => {
+    if (!active) return;
+    if (isPiperProgress(payload)) handler(payload);
+  });
+  return () => {
+    active = false;
+    void listener.unregister().catch(() => undefined);
+  };
+}
+
+/** Which offline Piper voices are already on this phone. */
+export async function piperStatus(): Promise<Record<'en' | 'hi', PiperVoiceState>> {
+  return invoke<Record<'en' | 'hi', PiperVoiceState>>('plugin:ultronvoice|piperStatus');
+}
+
+/** Start or retry preparing an offline Piper voice now (speaking also prepares it in the background). */
+export async function downloadPiper(lang: 'en' | 'hi'): Promise<void> {
+  await invoke('plugin:ultronvoice|downloadPiper', { lang });
 }
 
 /** The text of a QR code in the camera's picture, or ''. Only the middle square is read. */

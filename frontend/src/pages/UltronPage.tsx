@@ -3,7 +3,8 @@ import type React from 'react';
 import { useNavigate } from 'react-router';
 import { ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio } from '../lib/api';
-import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, onPhone, onVoicePartial, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
+import { cameraCommand, checkLink, downloadPiper, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, onPhone, onPiperProgress, onVoicePartial, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
+import { PIPER_MODELS, piperNotice, type PiperLanguage, type PiperNotice } from '../lib/piper';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isHindi, replyIn } from '../lib/language';
 import { applyVoiceCommand, clearOneShot, explainHindiPrompt, HINDI_VOICE_MISSING_MESSAGE, isHindiVoiceMissing, kokoroVoiceFor, nativeLocale, parseVoiceCommand, restoreVoiceMode, speechLanguage, voiceCommandReply, voiceLanguageInstruction, voiceStorageKey, type VoiceMode } from '../lib/voiceMode';
@@ -406,6 +407,7 @@ export function UltronPage() {
     return () => clearTimeout(quiet);
   }, [flying, phase]);
   const [log, setLog] = useState<Line[]>([]);
+  const [piperNoticeState, setPiperNoticeState] = useState<(PiperNotice & { language: PiperLanguage }) | null>(null);
   const [errorReport, setErrorReport] = useState<ErrorReportInput | null>(null);
   // Phone app: 'synced' = the PC answers (its brain, voice, history); else 'standalone'.
   const [link, setLinkState] = useState<'pc' | 'synced' | 'standalone'>(onPhone() ? 'standalone' : 'pc');
@@ -657,6 +659,7 @@ export function UltronPage() {
   const netErrRef = useRef(0); // consecutive "network" errors from the recognizer
   const bargeRef = useRef<() => void>(() => {}); // stop speaking + listen (set below)
   const missingHindiReportedRef = useRef(false);
+  const piperNoteRef = useRef<string | null>(null); // the live system line shown while a Piper voice downloads
   const lastAnswerRef = useRef(''); // last answer, so "explain in Hindi" can simplify it
   const [awakeUntil, setAwakeUntil] = useState(0);
   const [heardLive, setHeardLive] = useState('');
@@ -949,13 +952,51 @@ export function UltronPage() {
   const startRecognitionRef = useRef(startRecognition);
   startRecognitionRef.current = startRecognition;
 
+  // Android: offline Piper voices download on first use. Keep one system line updated with progress.
+  useEffect(() => {
+    if (!onPhone()) return;
+    let dead = false;
+    let off: (() => void) | undefined;
+    void onPiperProgress((progress) => {
+      const notice = piperNotice(progress);
+      setPiperNoticeState({ ...notice, language: progress.language });
+      const text = notice.text;
+      const live = notice.live;
+      const previous = piperNoteRef.current;
+      setLog((l) => {
+        const last = l[l.length - 1];
+        if (previous !== null && last?.role === 'system' && last.text === previous) {
+          return [...l.slice(0, -1), { role: 'system', text }];
+        }
+        return [...l.slice(-60), { role: 'system', text }];
+      });
+      piperNoteRef.current = live ? text : null;
+    })
+      .then((unsubscribe) => {
+        if (dead) unsubscribe();
+        else off = unsubscribe;
+      })
+      .catch(() => undefined);
+    return () => {
+      dead = true;
+      off?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!piperNoticeState || piperNoticeState.live || piperNoticeState.canRetry) return;
+    const timer = setTimeout(() => setPiperNoticeState(null), 6000);
+    return () => clearTimeout(timer);
+  }, [piperNoticeState]);
+
   // Android: show the phone recognizer's partial words while the mic is on.
   useEffect(() => {
     if (!onPhone()) return;
     let dead = false;
     let off: (() => void) | undefined;
     void onVoicePartial((text) => {
-      if (!phoneEarsRef.current || phaseRef.current !== 'listening') return;
+      // Voice commands now work without circle button - remove phoneEarsRef check
+      if (phaseRef.current !== 'listening') return;
       setHeardLive(text);
     })
       .then((unsubscribe) => {
@@ -968,6 +1009,15 @@ export function UltronPage() {
       off?.();
     };
   }, []);
+
+  // When voice is heard on Android, auto-start listening (fix for Bug 2)
+  useEffect(() => {
+    if (!onPhone() || !heardLive || phaseRef.current === 'listening') return;
+    // Only resume if phoneEarsRef is true (circle button is pressed) or we're in one-shot mode
+    if (voiceModeRef.current.oneShotHindi || phoneEarsRef.current) {
+      resume();
+    }
+  }, [heardLive, onPhone, resume]);
 
   /** Back to listening if the mic is live, else standby. */
   const resume = useCallback(() => {
@@ -2251,6 +2301,36 @@ export function UltronPage() {
             <span className="jv-dot" />
             {statusText}
           </div>
+          {piperNoticeState && (
+            <div
+              className={`jv-piper-notice ${piperNoticeState.canRetry ? 'jv-piper-error' : ''}`}
+              role={piperNoticeState.canRetry ? 'alert' : 'status'}
+            >
+              <span>{piperNoticeState.text}</span>
+              {piperNoticeState.canRetry && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const language = piperNoticeState.language;
+                    const retryText = `Retrying offline ${PIPER_MODELS[language].label} voice…`;
+                    setPiperNoticeState({
+                      language,
+                      text: retryText,
+                      live: true,
+                      canRetry: false,
+                    });
+                    void downloadPiper(language).catch(() => {
+                      setPiperNoticeState((current) =>
+                        current && current.language === language && current.text === retryText ? null : current,
+                      );
+                    });
+                  }}
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
           <div className="jv-mode-pills">
             {!onPhone() && (
               <button
@@ -3170,6 +3250,9 @@ const CSS = `
 .jv-rings{transition:opacity .4s;opacity:.22}
 .jv-status{display:flex;align-items:center;gap:10px;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.35em;text-transform:uppercase;color:var(--acc)}
 .jv-live{min-height:1.6em;max-width:min(560px,80vw);margin:0;text-align:center;font-size:17px;color:var(--text);opacity:.9}
+.jv-piper-notice{display:flex;align-items:center;gap:10px;max-width:min(560px,86vw);padding:7px 12px;border:1px solid color-mix(in srgb,var(--acc) 38%,transparent);border-radius:9px;background:rgba(0,0,0,.38);color:var(--text);font-size:12px;line-height:1.4;text-align:center}
+.jv-piper-notice.jv-piper-error{border-color:color-mix(in srgb,#ff6b3d 55%,transparent);color:#ffd7cc}
+.jv-piper-notice button{flex:none;padding:5px 10px;border:1px solid currentColor;border-radius:7px;background:transparent;color:inherit;font:600 11px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;cursor:pointer}
 .jv-dot{width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
 .jv-listening .jv-dot,.jv-speaking .jv-dot{animation:jv-blink 1.2s ease-in-out infinite}
 .jv-bar{position:relative;display:flex;gap:10px;align-items:center;width:min(760px,calc(100% - 32px));margin:0 auto 22px;padding:8px;border:1px solid var(--line);border-radius:16px;background:var(--panel);backdrop-filter:blur(6px)}

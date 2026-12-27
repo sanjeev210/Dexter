@@ -21,3 +21,6 @@
 #-renamesourcefileattribute SourceFile
 # Gemma: its native code looks these classes up by name.
 -keep class com.google.ai.edge.litertlm.** { *; }
+# Offline Piper TTS: sherpa-onnx and piper-phonemize JNI look these up by name.
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-keep class com.github.csukuangfj.piper.phonemize.** { *; }
