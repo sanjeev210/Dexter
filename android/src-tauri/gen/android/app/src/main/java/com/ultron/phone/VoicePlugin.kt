@@ -459,35 +459,48 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
         main.post { trigger("piperProgress", out) }
     }
 
-    private fun piperReason(t: Throwable, fallback: String): String =
-        t.message?.trim()?.takeIf { it.isNotEmpty() } ?: fallback
+    private fun piperReason(t: Throwable, fallback: String): String {
+        val reason = t.message?.trim()?.takeIf { it.isNotEmpty() } ?: fallback
+        // Log full stack trace for debugging
+        android.util.Log.e("VoicePlugin", "Piper error: $reason", t)
+        return reason
+    }
 
     /**
      * Downloads, extracts and loads a voice without tying it to one utterance:
      * the current sentence already speaks with Android TTS while this runs.
      */
     private fun launchPiperPreparation(spec: PiperModelSpec, deliver: Invoke? = null) {
+        android.util.Log.d("VoicePlugin", "Starting Piper preparation for: ${spec.language}")
         piperPrepQueue.execute {
             if (destroyed) {
+                android.util.Log.d("VoicePlugin", "Voice preparation stopped (destroyed)")
                 deliver?.let { invoke -> main.post { invoke.reject("Voice preparation stopped") } }
                 return@execute
             }
             try {
                 // Stop only cuts off audio; a background model download keeps going across barge-ins.
+                android.util.Log.d("VoicePlugin", "Downloading Piper model for ${spec.language}")
                 val dir = piperStore.ensureModel(
                     spec,
                     isActive = { !destroyed },
-                    onProgress = { progress -> emitPiperProgress(progress) },
+                    onProgress = { progress ->
+                        android.util.Log.d("VoicePlugin", "Piper progress: ${progress.language} - ${progress.phase}: ${progress.percent}% (${progress.received}/${progress.total}) ${progress.message}")
+                        emitPiperProgress(progress)
+                    },
                 )
                 if (destroyed) throw java.io.IOException("stopped")
+                android.util.Log.d("VoicePlugin", "Piper model downloaded, loading...")
                 emitPiperProgress(PiperProgressEvent(spec.language, "load"))
                 piperEngine.prepare(spec, dir, PIPER_TIMEOUTS.modelLoadMs)
                 if (destroyed) throw java.io.IOException("stopped")
+                android.util.Log.d("VoicePlugin", "Piper engine prepared successfully for ${spec.language}")
                 piperStates.markReady(spec.language)
                 emitPiperProgress(PiperProgressEvent(spec.language, "ready"))
                 deliver?.let { invoke -> main.post { invoke.resolve() } }
             } catch (t: Throwable) {
                 val reason = piperReason(t, "voice preparation failed")
+                android.util.Log.e("VoicePlugin", "Piper preparation failed for ${spec.language}: $reason")
                 if (!destroyed) {
                     piperStates.markError(spec.language, reason)
                     emitPiperProgress(PiperProgressEvent(spec.language, "error", message = reason))
@@ -503,12 +516,14 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
      */
     private fun speakPiper(id: String, args: SpeakArgs, spec: PiperModelSpec) {
         val settled = AtomicBoolean(false)
+        android.util.Log.d("VoicePlugin", "Starting Piper synthesis for: ${args.text}")
         val timeout = Runnable {
             if (!settled.compareAndSet(false, true)) return@Runnable
             piperWatchdogs.remove(id)
             if (!isSpeaking(id)) return@Runnable
             piperEngine.stop()
             val reason = "offline speech timed out"
+            android.util.Log.e("VoicePlugin", "Piper synthesis timeout: $reason")
             piperStates.markError(spec.language, reason)
             emitPiperProgress(PiperProgressEvent(spec.language, "error", message = reason))
             fallbackToTts(id, args, reason)
@@ -524,6 +539,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
                 return@execute
             }
             try {
+                android.util.Log.d("VoicePlugin", "Calling Piper engine.speak()")
                 piperEngine.speak(
                     args.text,
                     spec,
@@ -535,12 +551,14 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
                 if (!settled.compareAndSet(false, true)) return@execute
                 piperWatchdogs.remove(id)?.let { main.removeCallbacks(it) }
                 if (!isSpeaking(id)) return@execute
+                android.util.Log.d("VoicePlugin", "Piper synthesis completed successfully")
                 finishPiper(id)
             } catch (t: Throwable) {
                 if (!settled.compareAndSet(false, true)) return@execute
                 piperWatchdogs.remove(id)?.let { main.removeCallbacks(it) }
                 if (!isSpeaking(id)) return@execute
                 val reason = piperReason(t, "synthesis failed")
+                android.util.Log.e("VoicePlugin", "Piper synthesis failed: $reason")
                 piperStates.markError(spec.language, reason)
                 emitPiperProgress(PiperProgressEvent(spec.language, "error", message = reason))
                 fallbackToTts(id, args, reason)
@@ -549,13 +567,19 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun fallbackToTts(id: String, args: SpeakArgs, reason: String) {
+        android.util.Log.d("VoicePlugin", "Falling back to Android TTS: $reason")
         main.post {
             if (!isSpeaking(id)) return@post
             if (ttsFailed) {
+                android.util.Log.e("VoicePlugin", "Android TTS is also failed")
                 speaking.remove(id)?.reject("Offline voice failed: $reason")
                 return@post
             }
-            if (!ttsReady && queuePendingSpeak(id, args)) return@post
+            if (!ttsReady) {
+                android.util.Log.w("VoicePlugin", "Android TTS not ready, queuing")
+                if (queuePendingSpeak(id, args)) return@post
+            }
+            android.util.Log.d("VoicePlugin", "Using Android TTS for: ${args.text}")
             say(id, args)
         }
     }
@@ -581,15 +605,22 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.parseArgs(SpeakArgs::class.java)
         val spec = if (PiperModels.usesPiper(args.lang, args.male)) PiperModels.forLanguage(args.lang) else null
         val id = UUID.randomUUID().toString()
+        android.util.Log.d("VoicePlugin", "speak called: lang=${args.lang}, male=${args.male}, spec=$spec")
+
         if (spec != null) {
             val decision = piperStates.decide(spec.language)
+            android.util.Log.d("VoicePlugin", "Piper decision for ${spec.language}: route=${decision.route}, startPreparation=${decision.startPreparation}")
             if (decision.startPreparation) launchPiperPreparation(spec)
             if (decision.route == PiperRoute.PIPER) {
+                android.util.Log.d("VoicePlugin", "Using Piper for: ${args.text}")
                 speaking[id] = invoke
                 speakPiper(id, args, spec)
                 return
             }
             // Piper is not ready yet: speak this sentence with Android TTS right now.
+            android.util.Log.d("VoicePlugin", "Piper not ready, falling back to Android TTS")
+        } else {
+            android.util.Log.d("VoicePlugin", "Piper not supported for lang=${args.lang}, male=${args.male}, using Android TTS")
         }
         if (ttsFailed) {
             invoke.reject("Text-to-speech is not ready")
@@ -602,6 +633,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun piperStatus(invoke: Invoke) {
+        android.util.Log.d("VoicePlugin", "piperStatus called")
         val out = JSObject()
         for (spec in PiperModels.all) {
             val installed = piperStore.isInstalled(spec)
@@ -610,6 +642,13 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
             state.put("bytes", if (installed) dirBytes(piperStore.modelDir(spec)) else 0L)
             state.put("voice", PiperModels.voiceName(spec))
             state.put("url", spec.url)
+
+            // Add diagnostic info about current state
+            val decision = piperStates.decide(spec.language)
+            state.put("route", decision.route.toString())
+            state.put("ready", decision.route == PiperRoute.PIPER)
+            state.put("preparing", decision.startPreparation)
+
             out.put(spec.language, state)
         }
         invoke.resolve(out)

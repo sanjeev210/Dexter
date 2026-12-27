@@ -995,7 +995,8 @@ export function UltronPage() {
     let dead = false;
     let off: (() => void) | undefined;
     void onVoicePartial((text) => {
-      if (!phoneEarsRef.current || phaseRef.current !== 'listening') return;
+      // Voice commands now work without circle button - remove phoneEarsRef check
+      if (phaseRef.current !== 'listening') return;
       setHeardLive(text);
     })
       .then((unsubscribe) => {
@@ -1008,6 +1009,15 @@ export function UltronPage() {
       off?.();
     };
   }, []);
+
+  // When voice is heard on Android, auto-start listening (fix for Bug 2)
+  useEffect(() => {
+    if (!onPhone() || !heardLive || phaseRef.current === 'listening') return;
+    // Only resume if phoneEarsRef is true (circle button is pressed) or we're in one-shot mode
+    if (voiceModeRef.current.oneShotHindi || phoneEarsRef.current) {
+      resume();
+    }
+  }, [heardLive, onPhone, resume]);
 
   /** Back to listening if the mic is live, else standby. */
   const resume = useCallback(() => {
