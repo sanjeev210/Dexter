@@ -195,7 +195,7 @@ press enter"""
         codeName.substringAfterLast('/').replace(Regex("([a-z])([A-Z])"), "$1 $2").replace(Regex("[_.-]"), " ")
 
     private val BLOCKED = Regex(
-        """bank|wallet|upi\b|\bbhim|paytm|phonepe|paisa|paypal|(^|[._ ])[gs]?pay\b|\bsbi|yono|hdfc|icici|axis\.?mobile|kotak|""" +
+        """bank|wallet|upi\b|\bbhim|paytm|phonepe|paisa|paypal|payment|(^|[._ ])[gs]?pay\b|\bgpay\b|\bgoogle ?pay\b|\bamazon ?pay\b|\bcred\b|mobikwik|freecharge|\bsbi|yono|hdfc|icici|axis\.?mobile|kotak|""" +
             """authenticator|password|1password|bitwarden|lastpass|keepass|dashlane|proton\.?pass|coinbase|binance|metamask|crypto|""" +
             """zerodha|kite|groww|upstox|robinhood|revolut|venmo|cash ?app|permissioncontroller|packageinstaller""",
         RegexOption.IGNORE_CASE,

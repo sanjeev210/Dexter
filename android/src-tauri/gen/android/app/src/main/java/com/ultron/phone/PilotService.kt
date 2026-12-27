@@ -1,17 +1,25 @@
 package com.ultron.phone
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityService.ScreenshotResult
+import android.accessibilityservice.AccessibilityService.TakeScreenshotCallback
 import android.accessibilityservice.GestureDescription
 import android.annotation.SuppressLint
 import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -20,6 +28,7 @@ import android.os.Message
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -28,9 +37,9 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
@@ -38,6 +47,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.TimeUnit
+import kotlin.math.max
+import kotlin.math.min
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -70,10 +81,28 @@ class PilotService : AccessibilityService() {
     @Volatile private var running = false
     private var volumeAt = 0L
     private var bar: LinearLayout? = null
+    private var pillText: String = ""
+    private var pillButtons: List<String>? = null
+    private var pillTapped: (String) -> Unit = {}
+    private val pillSpeaker by lazy { PillSpeaker(this) }
     private val answers = SynchronousQueue<Boolean>()
 
-    override fun onServiceConnected() { on = this }
-    override fun onUnbind(intent: Intent?): Boolean { on = null; halt("Pilot was switched off."); return super.onUnbind(intent) }
+    override fun onServiceConnected() {
+        on = this
+        main.post { if (bar == null) renderPill() }
+    }
+    override fun onUnbind(intent: Intent?): Boolean {
+        on = null
+        halt("Pilot was switched off.")
+        hide()
+        pillSpeaker.stop()
+        return super.onUnbind(intent)
+    }
+    override fun onDestroy() {
+        hide()
+        pillSpeaker.release()
+        super.onDestroy()
+    }
     override fun onInterrupt() = halt("Android stopped me.")
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         lastEvent = SystemClock.uptimeMillis()
@@ -118,7 +147,7 @@ class PilotService : AccessibilityService() {
     private fun finish(said: String): String {
         running = false
         show(said, null)
-        main.postDelayed({ if (!running) hide() }, 8000)
+        main.postDelayed({ if (!running) collapsePill() }, 8000)
         return said
     }
 
@@ -930,54 +959,293 @@ class PilotService : AccessibilityService() {
         return ok
     }
 
-    // -------------------------------------------------------------- the bar
+    // -------------------------------------------------------------- the pill
+    @Volatile private var isExpanded = false
+    @Volatile private var isAnswering = false
+
     @SuppressLint("SetTextI18n")
     private fun show(text: String, buttons: List<String>?, tapped: (String) -> Unit = { if (it == "STOP") halt("You pressed STOP, so I stopped.") else answers.offer(it == "Yes") }) { main.post {
-        if (BuildConfig.DEBUG) android.util.Log.d("UltronPilot", "BAR $text")
-        val d = resources.displayMetrics.density
-        fun px(v: Int) = (v * d).toInt()
-        val manager = getSystemService(WindowManager::class.java)
-        val box = bar ?: LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(px(16), px(8), px(8), px(8))
-            background = GradientDrawable().apply { setColor(Color.parseColor("#F0170808")); cornerRadius = 24 * d; setStroke(px(1), Color.parseColor("#FF3A3A")) }
-            filterTouchesWhenObscured = true // no other app may cover the question
-            val p = WindowManager.LayoutParams(resources.displayMetrics.widthPixels - px(24), WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH, PixelFormat.TRANSLUCENT)
-            setOnTouchListener { _, m -> if (m.action == MotionEvent.ACTION_OUTSIDE && learning) { val at = m.eventTime; hand.post { touched(at) } }; false }
-            p.gravity = Gravity.TOP
-            p.y = px(40)
-            try { manager.addView(this, p) } catch (_: Exception) { return@post }
-            bar = this
+        if (BuildConfig.DEBUG) android.util.Log.d("UltronPilot", "PILL $text")
+        pillText = text
+        pillButtons = buttons
+        pillTapped = tapped
+        isExpanded = true
+        renderPill()
+    } }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun cutoutBounds(): Rect {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val insets = getSystemService(WindowManager::class.java).currentWindowMetrics.windowInsets
+                val r = insets.displayCutout?.boundingRects?.firstOrNull()
+                if (r != null && !r.isEmpty) return Rect(r)
+            } catch (_: Exception) {}
         }
-        box.removeAllViews()
-        val many = (buttons?.size ?: 0) > 2 // the teaching bar: words above, buttons below
-        box.orientation = if (many) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-        val row = if (many) LinearLayout(this) else box
-        box.addView(TextView(this).apply {
-            this.text = "Dexter: $text"
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            maxLines = 4
-            if (many) setPadding(0, px(6), px(8), px(6))
-            var from = 0f
-            // It can cover an app's own buttons: drag it up or down by its words.
+        val w = resources.displayMetrics.widthPixels
+        return Rect((w / 2 - dp(32)).coerceAtLeast(0), 0, w / 2 + dp(32), dp(28))
+    }
+
+    private fun renderPill() {
+        val manager = getSystemService(WindowManager::class.java)
+        bar?.let { try { manager.removeView(it) } catch (_: Exception) {} }
+        bar = null
+        val cut = cutoutBounds()
+        val diameter = max(max(cut.width(), cut.height()) + dp(16), dp(48))
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            filterTouchesWhenObscured = true
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#CC0F0F0F"))
+                cornerRadius = if (isExpanded) dp(18).toFloat() else diameter / 2f
+                setStroke(1, Color.parseColor("#FF3A3A"))
+            }
+            // Tapping the small idle pill only expands it; it never takes a screenshot.
             setOnTouchListener { _, m ->
-                val p = box.layoutParams as WindowManager.LayoutParams
-                if (m.action == MotionEvent.ACTION_DOWN) from = m.rawY - p.y
-                else if (m.action == MotionEvent.ACTION_MOVE) { p.y = (m.rawY - from).toInt().coerceIn(px(24), (resources.displayMetrics.heightPixels - box.height).coerceAtLeast(px(24))); manager.updateViewLayout(box, p) }
+                if (m.action == MotionEvent.ACTION_UP) {
+                    isExpanded = !isExpanded
+                    main.post { renderPill() }
+                }
                 true
             }
-        }, LinearLayout.LayoutParams(if (many) LinearLayout.LayoutParams.MATCH_PARENT else 0, LinearLayout.LayoutParams.WRAP_CONTENT, if (many) 0f else 1f))
-        if (many) box.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        for (b in buttons ?: emptyList()) row.addView(Button(this).apply {
-            this.text = b
-            isAllCaps = false
-            if (many) setPadding(0, paddingTop, 0, paddingBottom) // five in a row on a narrow phone
+        }
+        if (isExpanded) {
+            root.setPadding(dp(12), dp(8), dp(12), dp(10))
+            val header = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            header.addView(TextView(this).apply {
+                text = "🎙"
+                textSize = 16f
+                setTextColor(Color.WHITE)
+                setPadding(0, 0, dp(6), 0)
+            })
+            header.addView(TextView(this).apply {
+                text = pillText.ifBlank { "ready" }
+                setTextColor(Color.WHITE)
+                textSize = 13f
+                maxLines = 5
+                maxWidth = dp(250)
+            })
+            root.addView(header)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                setPadding(0, dp(6), 0, 0)
+            }
+            for (b in pillButtons ?: emptyList()) row.addView(pillButton(b) { pillTapped(b) })
+            row.addView(pillButton(VisionPolicy.QUESTION) { askYeKyaHai() })
+            root.addView(row)
+        } else {
+            root.addView(PillView(this), LinearLayout.LayoutParams(diameter, diameter))
+        }
+        val params = WindowManager.LayoutParams(
+            if (isExpanded) WindowManager.LayoutParams.WRAP_CONTENT else diameter,
+            if (isExpanded) WindowManager.LayoutParams.WRAP_CONTENT else diameter,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+            PixelFormat.TRANSLUCENT,
+        )
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        if (isExpanded) {
+            params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            params.y = max(0, min(cut.bottom + dp(4), max(0, screenH - dp(160))))
+        } else {
+            params.gravity = Gravity.TOP or Gravity.START
+            params.x = (cut.centerX() - diameter / 2).coerceIn(0, max(0, screenW - diameter))
+            params.y = (cut.centerY() - diameter / 2).coerceIn(0, max(0, screenH - diameter))
+        }
+        try {
+            manager.addView(root, params)
+            bar = root
+        } catch (_: Exception) {}
+    }
+
+    private fun pillButton(label: String, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            text = label
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            isClickable = true
+            isFocusable = true
             filterTouchesWhenObscured = true
-            setOnClickListener { tapped(b) }
-        }, if (many) LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) else LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-    } }
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#FF3A3A3A"))
+                cornerRadius = dp(14).toFloat()
+            }
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginStart = dp(3)
+                marginEnd = dp(3)
+            }
+        }
+
+    /** One screenshot, sent to the same Gemma/cloud vision path as the camera; answer shown and spoken. */
+    private fun askYeKyaHai() {
+        if (isAnswering) return
+        isAnswering = true
+        main.post {
+            pillText = "Dekh raha hoon…"
+            pillButtons = null
+            isExpanded = true
+            renderPill()
+        }
+        main.post { captureAndAnswer() }
+    }
+
+    private fun foregroundPackage(): String? {
+        try {
+            val active = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive }
+            val pkg = active?.root?.packageName?.toString()
+            if (!pkg.isNullOrBlank()) return pkg
+        } catch (_: Exception) {}
+        return try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
+    }
+
+    private fun hasSecretField(root: AccessibilityNodeInfo?): Boolean {
+        if (root == null) return false
+        val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        stack.add(root to 0)
+        var seen = 0
+        while (stack.isNotEmpty() && seen < 600) {
+            val (node, depth) = stack.removeLast()
+            seen++
+            try {
+                if (node.isPassword) return true
+                val cls = node.className?.toString().orEmpty()
+                val editable = node.isEditable || cls.contains("EditText", ignoreCase = true)
+                if (editable) {
+                    val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString().orEmpty() else ""
+                    val label = "$hint ${node.contentDescription?.toString().orEmpty()}".trim()
+                    val id = node.viewIdResourceName.orEmpty()
+                    if (PilotRules.secretField(label, id)) return true
+                }
+                if (depth < 30) for (i in 0 until node.childCount) {
+                    val child = node.getChild(i) ?: continue
+                    stack.add(child to depth + 1)
+                }
+            } catch (_: Exception) {}
+        }
+        return false
+    }
+
+    private fun blockedNow(): Boolean {
+        val pkg = foregroundPackage()
+        return VisionPolicy.blockedScreen(pkg, pkg?.let { appName(it) }, hasSecretField(rootInActiveWindow))
+    }
+
+    private fun captureAndAnswer() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            finishVision("Screen vision needs Android 11 or newer.")
+            return
+        }
+        if (blockedNow()) {
+            finishVision("Main banking, payment aur password screens nahi dekhta.")
+            return
+        }
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                override fun onSuccess(screenshot: ScreenshotResult) {
+                    val buffer = screenshot.hardwareBuffer
+                    val software = try {
+                        val wrapped = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                        wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                    } catch (_: Throwable) {
+                        null
+                    } finally {
+                        try { buffer.close() } catch (_: Exception) {}
+                    }
+                    if (software == null) {
+                        finishVision("Screenshot capture failed.")
+                        return
+                    }
+                    Thread({
+                        try {
+                            if (blockedNow()) {
+                                finishVision("Main banking, payment aur password screens nahi dekhta.")
+                                return@Thread
+                            }
+                            val jpeg = encodeJpeg(software)
+                            if (jpeg == null) {
+                                finishVision("Screenshot capture failed.")
+                                return@Thread
+                            }
+                            finishVision(ScreenVision.answer(applicationContext, jpeg))
+                        } catch (e: Throwable) {
+                            finishVision("Vision failed: ${e.message ?: e.javaClass.simpleName}")
+                        } finally {
+                            software.recycle()
+                        }
+                    }, "ultron-vision").start()
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    finishVision("Screenshot capture failed ($errorCode).")
+                }
+            })
+        } catch (e: Throwable) {
+            finishVision("Screenshot capture failed: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private fun encodeJpeg(bitmap: Bitmap): ByteArray? {
+        val maxSide = 1280
+        val scaled = if (max(bitmap.width, bitmap.height) > maxSide) {
+            val scale = maxSide.toFloat() / max(bitmap.width, bitmap.height)
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1),
+                true,
+            )
+        } else bitmap
+        return try {
+            ByteArrayOutputStream().use { out ->
+                if (!scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)) return null
+                out.toByteArray()
+            }
+        } finally {
+            if (scaled !== bitmap) scaled.recycle()
+        }
+    }
+
+    private fun finishVision(text: String) {
+        main.post {
+            isAnswering = false
+            pillText = text
+            pillButtons = null
+            isExpanded = true
+            renderPill()
+            pillSpeaker.speak(text)
+        }
+    }
+
+    /** A small pill-shaped label centred on the camera cutout. */
+    private class PillView(context: Context) : View(context) {
+        private val paintText = Paint().apply {
+            color = Color.WHITE
+            isAntiAlias = true
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            paintText.textSize = min(w, h) * 0.20f
+            val baseline = h / 2f - (paintText.descent() + paintText.ascent()) / 2f
+            canvas.drawText("PILOT", w / 2f, baseline, paintText)
+        }
+    }
 
     /** Waits until the bar is really on the screen: opening an app first can hold it back for a second, and STOP with it. */
     private fun drawn() {
@@ -986,9 +1254,19 @@ class PilotService : AccessibilityService() {
         while (windows.none { it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY } && SystemClock.uptimeMillis() - t < 4_000) SystemClock.sleep(50)
     }
 
+    private fun collapsePill() {
+        main.post {
+            isExpanded = false
+            if (bar != null) renderPill()
+        }
+    }
+
     private fun hide() {
-        bar?.let { try { getSystemService(WindowManager::class.java).removeView(it) } catch (_: Exception) {} }
+        val view = bar
         bar = null
+        if (view == null) return
+        val remove = { try { getSystemService(WindowManager::class.java).removeView(view) } catch (_: Exception) {} }
+        if (Looper.myLooper() == Looper.getMainLooper()) remove() else main.post { remove() }
     }
 
     companion object {
