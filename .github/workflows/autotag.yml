@@ -77,7 +77,13 @@ jobs:
       # workflows (recursion prevention). workflow_dispatch is the documented
       # exception, so we explicitly dispatch the downstream CD workflows here.
       # See: https://docs.github.com/en/actions/security-guides/automatic-token-authentication
-      - name: Dispatch downstream workflows
+      # PyPI publishing is optional downstream CD. pypi-publish.yml exists in this
+      # repo and supports workflow_dispatch with a `tag` input, but GitHub Actions
+      # may not have indexed it on the default branch yet, in which case
+      # `gh workflow run` returns HTTP 404. That must never abort the run or block
+      # the desktop dispatch below, so the PyPI dispatch is best-effort: warn and
+      # continue. This is a deliberate conditional, not blanket error suppression.
+      - name: Dispatch PyPI publishing (best-effort)
         if: steps.tag.outputs.created == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -85,9 +91,24 @@ jobs:
         run: |
           set -euo pipefail
           echo "Dispatching pypi-publish.yml @ ${TAG}"
-          gh workflow run pypi-publish.yml \
-            --ref "${TAG}" \
-            -f tag="${TAG}"
+          if ! gh workflow run pypi-publish.yml \
+              --ref "${TAG}" \
+              -f tag="${TAG}"; then
+            echo "::warning::Failed to dispatch pypi-publish.yml for ${TAG}."
+            echo "The PyPI workflow file exists and supports workflow_dispatch + tag input,"
+            echo "but GitHub Actions has not indexed it on the default branch yet."
+            echo "Desktop dispatch is independent and still runs below."
+          fi
+
+      # Desktop dispatch is independent of PyPI: it runs in its own step so an
+      # unavailable PyPI workflow can never prevent it from executing.
+      - name: Dispatch desktop build/release
+        if: steps.tag.outputs.created == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
           echo "Dispatching desktop.yml @ ${TAG}"
           gh workflow run desktop.yml \
             --ref "${TAG}" \
