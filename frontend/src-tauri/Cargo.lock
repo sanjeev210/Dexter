@@ -27,15 +27,3 @@ checksum = "ddd31a130427c27518df266943a5308ed92d4b226cc6317a7c6b416dbac1e2d6"
 dependencies = [
  "memchr",
 ]
-
-[[package]]
-name = "alloc-no-stdlib"
-version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fc11e4531064997"
-
-[[package]]
-name = "alloc-stdlib"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b5c1865780388bfa186411ab599579878809c1d2e0bd9249415618e64300004"
