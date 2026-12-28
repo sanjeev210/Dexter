@@ -104,7 +104,7 @@ export function Sidebar() {
             >
               <PanelLeftClose size={18} />
             </button>
-            <div className="flex items-center gap-2 min-w-0 px-1" aria-label="Dexter">
+            <div className="flex items-center gap-2 min-w-0 px-1">
               <img
                 src="/dexter-mark.png"
                 alt=""

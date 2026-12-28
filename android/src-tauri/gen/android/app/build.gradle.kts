@@ -94,7 +94,12 @@ tasks.configureEach {
     val destDir = dexterApkDir
     doLast {
         val allApks = srcDir.get().asFile.listFiles { f -> f.isFile && f.extension == "apk" } ?: return@doLast
-        // Never let an unsigned APK overwrite the copy, and never rely on listFiles() order.
+        // Prefer signed APKs and never rely on listFiles() order. Caveat: when a release
+        // build has no signing config, AGP only produces app-*-release-unsigned.apk; the
+        // ifEmpty fallback then still copies it as "Dexter.apk". So "Dexter.apk" is not a
+        // guarantee of signing — check the source APK / signing config before distributing.
+        // Kept as-is on purpose: renaming or skipping the copy would break existing
+        // consumers that expect outputs/apk/dexter/Dexter.apk to always exist.
         val candidates = allApks.filterNot { it.name.endsWith("-unsigned.apk") }.ifEmpty { allApks.toList() }
         val apk = candidates.firstOrNull { it.name == "app-$flavor-$buildType.apk" }
             ?: candidates.sortedBy { it.name }.firstOrNull()
