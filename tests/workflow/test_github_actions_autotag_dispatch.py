@@ -1,115 +1,178 @@
-"""Validation for the Auto-tag GitHub Actions dispatch logic.
+"""Behavioral tests for the Auto-tag workflow's dispatch and tag steps.
 
-These tests guard the contract described in the "Auto-tag on main push"
-workflow (.github/workflows/autotag.yml):
+Contract under test (.github/workflows/autotag.yml):
 
-* ``pypi-publish.yml`` exists, parses, and supports ``workflow_dispatch`` with a
-  ``tag`` input so autotag can dispatch it.
-* Autotag dispatches both ``pypi-publish.yml`` and ``desktop.yml``.
-* The desktop dispatch lives in its own step so an unavailable PyPI workflow
-  can never prevent the desktop dispatch from executing (root cause of the
-  failed run: a ``set -e`` abort at the PyPI 404 stopped before desktop).
-* Tag creation is idempotent: an existing tag at HEAD is skipped (no duplicate
-  tag, no force-push).
+* Desktop is the only downstream CD workflow dispatched from this repo.
+  pypi-publish.yml gates publishing on
+  ``github.repository == 'open-jarvis/OpenJarvis'`` and is not registered
+  with Actions in this fork, so autotag must not dispatch it.
+* The desktop dispatch is gated only on a new tag being created, and a
+  failed dispatch fails the step (no ``|| true``, no ``continue-on-error``).
+* Tag creation is idempotent: an existing tag at HEAD is skipped, an
+  existing tag at another commit fails, and creation never force-pushes.
+
+The tests execute the actual ``run:`` scripts under bash (like the runner's
+``bash -e`` shell) with stub ``gh``/``git`` executables that record their
+arguments and return scripted exit codes. No network, no real gh/git calls.
 """
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
 import yaml
 
-AUTOTAG = ".github/workflows/autotag.yml"
-PYPUBLISH = ".github/workflows/pypi-publish.yml"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+AUTOTAG_PATH = REPO_ROOT / ".github" / "workflows" / "autotag.yml"
+TAG = "v1.1.1.dev194"
+HEAD_SHA = "1" * 40
+OTHER_SHA = "2" * 40
 
-# PyYAML (YAML 1.1) interprets the workflow `on:` key as boolean ``True``.
-_ON_KEYS = ("on", True)
+pytestmark = pytest.mark.skipif(
+    shutil.which("bash") is None, reason="executes workflow run scripts under bash"
+)
+
+# Records every invocation, then exits with the scripted code (default 0).
+_GH_STUB = """
+printf '%s\\n' "$*" >> "$STUB_CALLS"
+exit "${STUB_EXIT:-0}"
+"""
+
+# rev-parse answers from STUB_TAG_SHA / STUB_HEAD_SHA; an empty
+# STUB_TAG_SHA means the tag does not exist (rev-parse exits non-zero).
+_GIT_STUB = """
+printf '%s\\n' "$*" >> "$STUB_CALLS"
+if [[ "$1" == "rev-parse" ]]; then
+  if [[ "$2" == "HEAD" ]]; then
+    printf '%s\\n' "$STUB_HEAD_SHA"
+    exit 0
+  fi
+  [[ -n "${STUB_TAG_SHA:-}" ]] || exit 1
+  printf '%s\\n' "$STUB_TAG_SHA"
+fi
+exit 0
+"""
 
 
-def _load(path: str) -> dict:
-    with open(path, encoding="utf-8") as fh:
-        return yaml.safe_load(fh)
+def _tag_steps() -> list[dict]:
+    doc = yaml.safe_load(AUTOTAG_PATH.read_text(encoding="utf-8"))
+    return doc["jobs"]["tag"]["steps"]
 
 
-def _on_block(doc: dict) -> dict:
-    for key in _ON_KEYS:
-        block = doc.get(key)
-        if isinstance(block, dict):
-            return block
-    return {}
+def _step(name: str) -> dict:
+    matches = [s for s in _tag_steps() if s.get("name") == name]
+    assert len(matches) == 1, f"expected exactly one step named {name!r}"
+    return matches[0]
 
 
-def test_autotag_and_pypi_workflows_parse() -> None:
-    """Both workflow files are valid YAML and load as mappings."""
-    autotag = _load(AUTOTAG)
-    pypublish = _load(PYPUBLISH)
-    assert isinstance(autotag, dict)
-    assert isinstance(pypublish, dict)
-    assert autotag["name"] == "Auto-tag on main push"
-    assert pypublish["name"] == "Publish to PyPI"
-
-
-def test_pypi_publish_supports_workflow_dispatch_tag_input() -> None:
-    """PyPI publishing is still required and dispatchable with a `tag` input."""
-    pypublish = _load(PYPUBLISH)
-    dispatch = _on_block(pypublish).get("workflow_dispatch", {})
-    assert isinstance(dispatch, dict), "pypi-publish.yml must declare workflow_dispatch"
-    inputs = dispatch.get("inputs", {})
-    assert isinstance(inputs, dict)
-    assert "tag" in inputs, (
-        "pypi-publish.yml workflow_dispatch must define a `tag` input"
+def _run_step(
+    step: dict,
+    tmp_path: Path,
+    stubs: dict[str, str],
+    env: dict[str, str],
+) -> tuple[subprocess.CompletedProcess, str, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in stubs.items():
+        stub = bin_dir / name
+        stub.write_text(f"#!/usr/bin/env bash\n{body}", encoding="utf-8")
+        stub.chmod(0o755)
+    calls_file = tmp_path / "calls.txt"
+    output_file = tmp_path / "github_output.txt"
+    script_file = tmp_path / "step.sh"
+    script_file.write_text(step["run"], encoding="utf-8")
+    run_env = dict(os.environ)
+    run_env.update(env)
+    run_env.update(
+        {
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "STUB_CALLS": str(calls_file),
+            "TAG": TAG,
+            "GITHUB_OUTPUT": str(output_file),
+        }
     )
-
-
-def test_autotag_dispatches_pypi_and_desktop_in_independent_steps() -> None:
-    """Desktop dispatch is a separate step from the (best-effort) PyPI dispatch."""
-    autotag = _load(AUTOTAG)
-    tag_job = autotag["jobs"]["tag"]
-    steps = tag_job["steps"]
-
-    dispatch_steps = [
-        s
-        for s in steps
-        if isinstance(s, dict) and "gh workflow run" in s.get("run", "")
-    ]
-    assert len(dispatch_steps) >= 2, "expected separate pypi and desktop dispatch steps"
-
-    pypi_steps = [s for s in dispatch_steps if "pypi-publish.yml" in s.get("run", "")]
-    desktop_steps = [s for s in dispatch_steps if "desktop.yml" in s.get("run", "")]
-    assert pypi_steps, "autotag must dispatch pypi-publish.yml"
-    assert desktop_steps, "autotag must dispatch desktop.yml"
-
-    # pypi dispatch must be best-effort: guarded with `if !` so a failure
-    # (e.g. GitHub Actions not yet indexing the workflow) does not `exit 1`.
-    pypi_run = pypi_steps[0].get("run", "")
-    assert "if !" in pypi_run, "pypi dispatch must not abort the run under set -e"
-    assert "::warning::" in pypi_run, "pypi failure must be surfaced as a warning"
-
-    # desktop dispatch must be its own step, independent of pypi success.
-    desktop_step = desktop_steps[0]
-    assert desktop_step is not pypi_steps[0]
-    assert "desktop.yml" in desktop_step.get("run", "")
-    # desktop step is gated on a new tag being created, not on pypi success.
-    assert desktop_step.get("if") == "steps.tag.outputs.created == 'true'"
-
-
-def test_tag_creation_skips_existing_tag_at_head() -> None:
-    """The tag step is idempotent: existing tag at HEAD is skipped (created=false)."""
-    autotag = _load(AUTOTAG)
-    tag_job = autotag["jobs"]["tag"]
-    steps = tag_job["steps"]
-    create_step = next(
-        (
-            s
-            for s in steps
-            if isinstance(s, dict) and s.get("name") == "Create and push tag"
-        ),
-        None,
+    proc = subprocess.run(
+        ["bash", "-e", str(script_file)],
+        env=run_env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
-    assert create_step is not None, "expected a 'Create and push tag' step"
-    run = create_step.get("run", "")
-    # Idempotency guard: skip creation when the tag already exists at HEAD.
-    assert 'git rev-parse "$TAG"' in run
-    assert "already exists at HEAD, skipping creation" in run
-    assert "created=false" in run
-    # No force-push: only a plain `git push origin "$TAG"`.
-    assert 'git push origin "$TAG"' in run
-    assert "--force" not in run
+    calls = calls_file.read_text(encoding="utf-8") if calls_file.exists() else ""
+    outputs = output_file.read_text(encoding="utf-8") if output_file.exists() else ""
+    return proc, calls, outputs
+
+
+def test_desktop_dispatch_calls_gh_with_tag(tmp_path: Path) -> None:
+    step = _step("Dispatch desktop build/release")
+    proc, calls, _ = _run_step(step, tmp_path, {"gh": _GH_STUB}, {"STUB_EXIT": "0"})
+    assert proc.returncode == 0, proc.stderr
+    assert calls.splitlines() == [f"workflow run desktop.yml --ref {TAG} -f tag={TAG}"]
+
+
+def test_desktop_dispatch_failure_fails_the_step(tmp_path: Path) -> None:
+    step = _step("Dispatch desktop build/release")
+    assert not step.get("continue-on-error", False)
+    assert "|| true" not in step["run"]
+    proc, calls, _ = _run_step(step, tmp_path, {"gh": _GH_STUB}, {"STUB_EXIT": "1"})
+    assert proc.returncode != 0, "a failed desktop dispatch must fail the job"
+    assert "workflow run desktop.yml" in calls
+
+
+def test_desktop_dispatch_gated_only_on_new_tag() -> None:
+    step = _step("Dispatch desktop build/release")
+    assert step["if"] == "steps.tag.outputs.created == 'true'"
+
+
+def test_no_pypi_dispatch_in_tag_job() -> None:
+    for step in _tag_steps():
+        assert "pypi-publish.yml" not in step.get("run", ""), (
+            "pypi-publish.yml is upstream-only and must not be dispatched here"
+        )
+
+
+def test_tag_existing_at_head_skips_creation(tmp_path: Path) -> None:
+    step = _step("Create and push tag")
+    proc, calls, outputs = _run_step(
+        step,
+        tmp_path,
+        {"git": _GIT_STUB},
+        {"STUB_TAG_SHA": HEAD_SHA, "STUB_HEAD_SHA": HEAD_SHA},
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "created=false" in outputs
+    assert f"tag {TAG}" not in calls
+    assert "push" not in calls
+
+
+def test_tag_existing_at_other_sha_fails(tmp_path: Path) -> None:
+    step = _step("Create and push tag")
+    proc, calls, outputs = _run_step(
+        step,
+        tmp_path,
+        {"git": _GIT_STUB},
+        {"STUB_TAG_SHA": OTHER_SHA, "STUB_HEAD_SHA": HEAD_SHA},
+    )
+    assert proc.returncode != 0
+    assert "created=true" not in outputs
+    assert "push" not in calls
+
+
+def test_tag_absent_creates_and_pushes_without_force(tmp_path: Path) -> None:
+    step = _step("Create and push tag")
+    proc, calls, outputs = _run_step(
+        step,
+        tmp_path,
+        {"git": _GIT_STUB},
+        {"STUB_TAG_SHA": "", "STUB_HEAD_SHA": HEAD_SHA},
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "created=true" in outputs
+    assert f"tag {TAG}" in calls.splitlines()
+    assert f"push origin {TAG}" in calls.splitlines()
+    assert "--force" not in calls
