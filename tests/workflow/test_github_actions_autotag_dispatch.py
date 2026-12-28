@@ -127,6 +127,11 @@ def test_desktop_dispatch_failure_fails_the_step(tmp_path: Path) -> None:
 def test_desktop_dispatch_gated_only_on_new_tag() -> None:
     step = _step("Dispatch desktop build/release")
     assert step["if"] == "steps.tag.outputs.created == 'true'"
+    names = [s.get("name") for s in _tag_steps()]
+    tag_at = names.index("Create and push tag")
+    dispatch_at = names.index(step["name"])
+    assert tag_at < dispatch_at, "the dispatch must run after the tag step"
+    assert "GH_TOKEN" in step["env"], "gh needs a token to dispatch desktop.yml"
 
 
 def test_no_pypi_dispatch_in_tag_job() -> None:
