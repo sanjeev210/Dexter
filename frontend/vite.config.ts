@@ -59,11 +59,11 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       manifest: {
-        name: 'Ultron',
-        short_name: 'Ultron',
+        name: 'Dexter',
+        short_name: 'Dexter',
         description: 'On-device AI assistant',
-        theme_color: '#161618',
-        background_color: '#161618',
+        theme_color: '#050507',
+        background_color: '#050507',
         display: 'standalone',
         icons: [
           { src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' },

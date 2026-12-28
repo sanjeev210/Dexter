@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -67,6 +68,51 @@ kotlin {
 
 rust {
     rootDirRel = "../../../"
+}
+
+// Dexter branding: extra copies of successful APK builds (Dexter.apk / Dexter-debug.apk).
+// Additive only: Tauri/cargo-mobile2's own outputs keep their names and paths, and the
+// copies run in doLast, so they happen only after the assemble task succeeded.
+val dexterApkDir = layout.buildDirectory.dir("outputs/apk/dexter")
+val dexterVariantAssemble = Regex("^assemble(.+)(Debug|Release)$")
+val dexterAggregateAssemble = mapOf("assembleDebug" to "debug", "assembleRelease" to "release")
+tasks.configureEach {
+    val flavor: String
+    val buildType: String
+    val aggregateBuildType = dexterAggregateAssemble[name]
+    if (aggregateBuildType != null) {
+        // Aggregate assembleDebug / assembleRelease build every flavor, including universal.
+        flavor = "universal"
+        buildType = aggregateBuildType
+    } else {
+        val match = dexterVariantAssemble.matchEntire(name) ?: return@configureEach
+        flavor = match.groupValues[1].replaceFirstChar { it.lowercase() }
+        buildType = match.groupValues[2].replaceFirstChar { it.lowercase() }
+    }
+    val apkName = if (buildType == "release") "Dexter.apk" else "Dexter-$buildType.apk"
+    val srcDir = layout.buildDirectory.dir("outputs/apk/$flavor/$buildType")
+    val destDir = dexterApkDir
+    doLast {
+        val allApks = srcDir.get().asFile.listFiles { f -> f.isFile && f.extension == "apk" } ?: return@doLast
+        // Prefer signed APKs and never rely on listFiles() order. Caveat: when a release
+        // build has no signing config, AGP only produces app-*-release-unsigned.apk; the
+        // ifEmpty fallback then still copies it as "Dexter.apk". So "Dexter.apk" is not a
+        // guarantee of signing — check the source APK / signing config before distributing.
+        // Kept as-is on purpose: renaming or skipping the copy would break existing
+        // consumers that expect outputs/apk/dexter/Dexter.apk to always exist.
+        val candidates = allApks.filterNot { it.name.endsWith("-unsigned.apk") }.ifEmpty { allApks.toList() }
+        val apk = candidates.firstOrNull { it.name == "app-$flavor-$buildType.apk" }
+            ?: candidates.sortedBy { it.name }.firstOrNull()
+            ?: return@doLast
+        val flavorDir = destDir.get().dir(flavor).asFile
+        flavorDir.mkdirs()
+        apk.copyTo(File(flavorDir, apkName), overwrite = true)
+        if (flavor == "universal") {
+            val top = destDir.get().asFile
+            top.mkdirs()
+            apk.copyTo(File(top, apkName), overwrite = true)
+        }
+    }
 }
 
 dependencies {

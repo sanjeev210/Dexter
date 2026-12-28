@@ -1,0 +1,11 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Night mode outranks the API-level qualifier: keep the Android 12+ splash here too. -->
+    <style name="Theme.dexter_phone" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowSplashScreenBackground">@color/dexter_black</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/dexter_splash_icon</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/dexter_black</item>
+        <item name="android:windowBackground">@color/dexter_black</item>
+    </style>
+    <!-- Android 12+ uses the native splash window; keep the underlying window background solid. -->
+    <style name="Theme.dexter_phone.Launch" parent="@style/Theme.dexter_phone" />
+</resources>
