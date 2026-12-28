@@ -75,19 +75,25 @@ jobs:
 
       # Tag pushes made with the default GITHUB_TOKEN do NOT trigger other
       # workflows (recursion prevention). workflow_dispatch is the documented
-      # exception, so we explicitly dispatch the downstream CD workflows here.
+      # exception, so we explicitly dispatch the downstream CD workflow here.
       # See: https://docs.github.com/en/actions/security-guides/automatic-token-authentication
-      - name: Dispatch downstream workflows
+      #
+      # PyPI publishing is deliberately NOT dispatched from this repository:
+      # pypi-publish.yml gates its only job on
+      # `github.repository == 'open-jarvis/OpenJarvis'`, so a dispatch here
+      # could never publish anything. The workflow is also not registered
+      # with Actions in this repo, so `gh workflow run pypi-publish.yml`
+      # returns HTTP 404. Desktop is the only downstream CD workflow.
+      #
+      # A failed desktop dispatch fails this job (no error suppression):
+      # the tag exists but no build was started, which must be visible.
+      - name: Dispatch desktop build/release
         if: steps.tag.outputs.created == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          echo "Dispatching pypi-publish.yml @ ${TAG}"
-          gh workflow run pypi-publish.yml \
-            --ref "${TAG}" \
-            -f tag="${TAG}"
           echo "Dispatching desktop.yml @ ${TAG}"
           gh workflow run desktop.yml \
             --ref "${TAG}" \
