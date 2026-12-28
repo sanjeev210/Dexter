@@ -7,4 +7,6 @@
         <!-- After the splash: plain black, as before, so Dexter never flashes white. -->
         <item name="android:windowBackground">@color/dexter_black</item>
     </style>
+    <!-- Android 12+ uses the native splash window; keep the underlying window background solid. -->
+    <style name="Theme.dexter_phone.Launch" parent="@style/Theme.dexter_phone" />
 </resources>

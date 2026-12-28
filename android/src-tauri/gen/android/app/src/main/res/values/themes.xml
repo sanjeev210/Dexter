@@ -1,7 +1,13 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <!-- Base application theme. -->
+    <!-- Base application theme (also used after the splash). -->
     <style name="Theme.dexter_phone" parent="Theme.Material3.Dark.NoActionBar">
-        <!-- No white flash before Dexter draws: black splash with the Dexter monogram. -->
+        <!-- No white flash before Dexter draws. -->
+        <item name="android:windowBackground">@color/dexter_black</item>
+    </style>
+    <!-- Launch-only theme: pre-12 splash artwork while the system starting window is shown.
+         MainActivity switches to Theme.dexter_phone in onCreate so the artwork never stays
+         behind the app UI. On Android 12+ it inherits the native SplashScreen attributes. -->
+    <style name="Theme.dexter_phone.Launch">
         <item name="android:windowBackground">@drawable/dexter_splash</item>
     </style>
 </resources>

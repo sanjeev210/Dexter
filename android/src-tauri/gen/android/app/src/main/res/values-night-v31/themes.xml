@@ -6,4 +6,6 @@
         <item name="android:windowSplashScreenIconBackgroundColor">@color/dexter_black</item>
         <item name="android:windowBackground">@color/dexter_black</item>
     </style>
+    <!-- Android 12+ uses the native splash window; keep the underlying window background solid. -->
+    <style name="Theme.dexter_phone.Launch" parent="@style/Theme.dexter_phone" />
 </resources>

@@ -10,6 +10,9 @@ import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
+    // Launch used Theme.dexter_phone.Launch for the starting window; switch to the solid
+    // base theme before super.onCreate() so the splash artwork never stays behind the UI.
+    setTheme(R.style.Theme_dexter_phone)
     // Dexter is always dark: light status and navigation icons, whatever the phone's theme.
     enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
     super.onCreate(savedInstanceState)
