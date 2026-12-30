@@ -65,6 +65,20 @@ the next **stable** `desktop-v*` tag — cut one to ship an update.
 Edge builds are available for anyone who wants to test `main` ahead of
 a stable tag, without risking the stable population.
 
+### Edge version ordering and SemVer build metadata
+
+Edge builds encode the dev build number as SemVer build metadata in the
+Tauri version (for example, `1.1.1.dev195` is bundled as `1.1.1+195`).
+This keeps the version compatible with the desktop package formats while
+leaving the PEP 440 tag unchanged for PyPI.
+
+SemVer ignores build metadata when comparing precedence, so edge versions
+that differ only by build metadata — such as `1.1.1+194` and `1.1.1+195`
+— compare equal. Automatic updater ordering between edge builds is
+therefore not supported, and testers should not rely on the updater to
+prompt them from one edge build to a newer edge build. Stable releases
+use plain `X.Y.Z` versions, which follow normal SemVer precedence.
+
 ## Signing
 
 Binaries are signed by `tauri-action` using the minisign key pair

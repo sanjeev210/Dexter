@@ -432,22 +432,30 @@ jobs:
       - name: Determine release info
         id: release-info
         shell: bash
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/desktop-v* ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/desktop-v* ]]; then
             # Explicit stable desktop release tag
-            VERSION="${{ github.ref_name }}"
-            VERSION="${VERSION#desktop-v}"
-            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
-            echo "name=Desktop ${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+            VERSION="${GITHUB_REF_NAME#desktop-v}"
+            # Stable download aliases are matched by exact versioned asset
+            # names; GitHub normalizes '+' in uploaded filenames to '.', so
+            # build-metadata versions cannot safely enter the alias step.
+            if [[ "$VERSION" == *"+"* ]]; then
+              echo "::error::Unsupported stable desktop version with build metadata ('+'): $VERSION"
+              exit 1
+            fi
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            echo "name=Desktop ${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
-          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             # Auto-tagged rolling build from autotag.yml — use the same
             # version as the CLI/PyPI release so all surfaces stay in sync.
             # Rolling/dev builds go to the `desktop-edge` channel, NOT the
             # `desktop-latest` channel the installed app polls — so users on
             # stable are never auto-updated onto an unvetted dev build.
-            VERSION="${{ github.ref_name }}"
-            VERSION="${VERSION#v}"
+            VERSION="${GITHUB_REF_NAME#v}"
             echo "tag=desktop-edge" >> "$GITHUB_OUTPUT"
             echo "name=Desktop (Edge Build)" >> "$GITHUB_OUTPUT"
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
@@ -477,9 +485,15 @@ jobs:
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          # Tauri requires SemVer; MSI also requires a single numeric prerelease
-          # identifier no greater than 65535. Keep the PEP 440 tag for PyPI,
-          # but bundle 1.0.5.dev1182 as 1.0.5-1182 on every desktop platform.
+          # Tauri requires SemVer; MSI and NSIS read numeric build metadata as
+          # the fourth numeric version component (limited to 65535 by MSI).
+          # RPM's Version field rejects '-' (rpm 0.30.2, used by Tauri CLI
+          # 2.12.4), while Debian and AppImage accept '+'. Keep the PEP 440
+          # tag for PyPI, but bundle 1.0.5.dev1182 as 1.0.5+1182.
+          # SemVer ignores build metadata for precedence, so edge versions
+          # differing only by +DEV_NUMBER compare equal; edge-to-edge automatic
+          # updater ordering is not supported. Stable X.Y.Z versions use normal
+          # SemVer precedence.
           if [[ "$VERSION" == *.dev* ]]; then
             if [[ ! "$VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.dev([0-9]+)$ ]]; then
               echo "::error::Unsupported desktop dev version: $VERSION"
@@ -496,7 +510,7 @@ jobs:
               echo "::error::Desktop dev number exceeds MSI's 65535 limit: $DEV_NUMBER"
               exit 1
             fi
-            TAURI_VERSION="${BASE_VERSION}-${DEV_NUMBER}"
+            TAURI_VERSION="${BASE_VERSION}+${DEV_NUMBER}"
           else
             TAURI_VERSION="$VERSION"
           fi
@@ -564,9 +578,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # tauri-action runs beforeBuildCommand (npm run build:tauri -> vite
-          # build), which requires this at build time (#587). Strict for
-          # releases: a missing/empty secret fails the build by design.
+          # Optional: when the secret is unset the build still succeeds and the
+          # savings leaderboard is disabled (see frontend/src/lib/supabase.ts).
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         with:
           projectPath: frontend
@@ -660,7 +673,22 @@ jobs:
           const assets = JSON.parse(readFileSync(join(checkDir, 'assets.json'), 'utf8')).flat();
           const assetsByUrl = new Map(assets.map(asset => [asset.url, asset]));
           const assetsByName = new Map(assets.map(asset => [asset.name, asset]));
-          assert.equal(latest.version, process.env.EXPECTED_VERSION);
+          const expected = process.env.EXPECTED_VERSION;
+          // tauri-action uploads release assets directly, but GitHub
+          // normalizes characters outside [A-Za-z0-9_-] (including '+') to '.'.
+          const expectedAssetToken = expected.trim()
+            .replace(/[^0-9A-Za-z_-]/g, '.')
+            .replace(/\.\./g, '.');
+          const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const hasExactVersionToken = (filename, token) => new RegExp(
+            `(?:^|[_-])${escapeRegExp(token)}(?:$|[_-])`
+          ).test(filename);
+          const macOSUpdaterNames = new Set([
+            'Dexter.app.tar.gz',
+            `Dexter_${expected}_universal.app.tar.gz`,
+            `Dexter_${expectedAssetToken}_universal.app.tar.gz`,
+          ]);
+          assert.equal(latest.version, expected);
           for (const platform of ['darwin-aarch64', 'darwin-x86_64', 'linux-x86_64', 'windows-x86_64', 'windows-aarch64']) {
             const entry = latest.platforms?.[platform];
             assert.ok(entry?.signature?.trim() && entry?.url, `Missing signed updater for ${platform}`);
@@ -668,8 +696,14 @@ jobs:
             assert.ok(asset, `Updater URL for ${platform} is not an asset in this release`);
             const filename = basename(decodeURIComponent(new URL(asset.browser_download_url).pathname));
             assert.equal(filename, asset.name, `Unexpected updater asset name for ${platform}`);
-            assert.ok(filename.includes(process.env.EXPECTED_VERSION),
-              `Updater asset for ${platform} has an old version: ${filename}`);
+            if (platform.startsWith('darwin-')) {
+              assert.ok(macOSUpdaterNames.has(filename),
+                `Unexpected macOS updater asset for ${platform}: ${filename}`);
+            } else {
+              assert.ok([expected, expectedAssetToken].some(token =>
+                hasExactVersionToken(filename, token)),
+                `Updater asset for ${platform} has an old version: ${filename}`);
+            }
             const signatureName = `${asset.name}.sig`;
             assert.ok(assetsByName.has(signatureName), `Missing uploaded ${signatureName}`);
             assert.equal(readFileSync(join(checkDir, signatureName), 'utf8').trim(),
@@ -689,6 +723,10 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${STABLE_TAG#desktop-v}"
+          if [[ "$VERSION" == *"+"* ]]; then
+            echo "::error::Unsupported stable desktop version with build metadata ('+'): $VERSION"
+            exit 1
+          fi
           DOWNLOAD_DIR="$RUNNER_TEMP/stable-downloads"
           mkdir -p "$DOWNLOAD_DIR"
           while read -r source alias; do
@@ -698,12 +736,12 @@ jobs:
             gh release upload "$STABLE_TAG" "$DOWNLOAD_DIR/$alias" \
               --repo "$GITHUB_REPOSITORY" --clobber
           done <<EOF
-          Ultron_${VERSION}_universal.dmg Ultron_universal.dmg
-          Ultron_${VERSION}_x64-setup.exe Ultron_x64-setup.exe
-          Ultron_${VERSION}_arm64-setup.exe Ultron_arm64-setup.exe
-          Ultron_${VERSION}_amd64.deb Ultron_amd64.deb
-          Ultron-${VERSION}-1.x86_64.rpm Ultron_x86_64.rpm
-          Ultron_${VERSION}_amd64.AppImage Ultron_amd64.AppImage
+          Dexter_${VERSION}_universal.dmg Ultron_universal.dmg
+          Dexter_${VERSION}_x64-setup.exe Ultron_x64-setup.exe
+          Dexter_${VERSION}_arm64-setup.exe Ultron_arm64-setup.exe
+          Dexter_${VERSION}_amd64.deb Ultron_amd64.deb
+          Dexter-${VERSION}-1.x86_64.rpm Ultron_x86_64.rpm
+          Dexter_${VERSION}_amd64.AppImage Ultron_amd64.AppImage
           EOF
 
       - name: Publish verified stable release
