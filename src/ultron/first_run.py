@@ -52,7 +52,7 @@ class Choice:
     omniroute: bool = False
 
 
-# Base URLs, key names and default models come from the brain (one source of truth).
+# Base URLs, key names and default models come from the shared provider table.
 CHOICES: tuple[Choice, ...] = (
     Choice("NVIDIA Nemotron (free, recommended)", "nvidia", "https://build.nvidia.com"),
     Choice("OpenRouter free models", "openrouter", "https://openrouter.ai/keys"),
@@ -85,8 +85,8 @@ EXTRAS: tuple[tuple[str, str, bool], ...] = (
 
 
 def providers() -> dict[str, tuple[str, str, str]]:
-    """The brain's table: name -> (base URL, key name, default model)."""
-    from ultron.server.ultron_brain import PROVIDERS
+    """The shared table: name -> (base URL, key name, default model)."""
+    from ultron.cloud_providers import PROVIDERS
 
     return PROVIDERS
 

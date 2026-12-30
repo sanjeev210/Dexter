@@ -32,6 +32,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ultron import languages
+from ultron.cloud_providers import DEFAULT_OMNIROUTE, PROVIDERS
 from ultron.engine.openai_compat_engines import normalize_openai_base_url
 from ultron.first_run import has_model, ollama_host, ollama_models
 from ultron.server.cloud_router import _int_env
@@ -40,7 +41,7 @@ from ultron.server.ultron_safety import log_action, recent_actions, redact
 logger = logging.getLogger(__name__)
 
 OMNIROUTE = normalize_openai_base_url(
-    os.environ.get("OMNIROUTE_URL", "http://127.0.0.1:20128")
+    os.environ.get("OMNIROUTE_URL", DEFAULT_OMNIROUTE)
 )
 CLOUD_MODEL = (
     os.environ.get("ULTRON_CLOUD_MODEL")
@@ -51,32 +52,6 @@ CLOUD_MODEL = (
 # ponytail: measured 2026-12-15 on replayed real requests: Nemotron Super only *said* it
 # was acting, MiniMax M3.1 acted right but took ~60 s a command. The combo stays.
 BRAIN_MODEL = os.environ.get("ULTRON_BRAIN_MODEL", CLOUD_MODEL)
-# Any OpenAI-compatible provider instead of OmniRoute: ULTRON_PROVIDER=gemini and its
-# key in ~/.openjarvis/cloud-keys.env (ULTRON_BRAIN_MODEL picks another model).
-# ponytail: one provider at a time; failover across providers is OmniRoute's job (#50).
-PROVIDERS = {  # name: (OpenAI-compatible base URL, key name, default model)
-    # Defaults checked 2026-12-16; models come and go, so ULTRON_BRAIN_MODEL overrides.
-    "openai": ("https://api.openai.com/v1", "OPENAI_API_KEY", "gpt-6-luna"),
-    "gemini": (
-        "https://generativelanguage.googleapis.com/v1beta/openai",
-        "GEMINI_API_KEY",
-        "gemini-3.8-flash",
-    ),
-    "claude": ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY", "claude-haiku-5-5"),
-    "glm": ("https://api.z.ai/api/paas/v4", "ZAI_API_KEY", "glm-5.3-flash"),
-    "deepseek": ("https://api.deepseek.com/v1", "DEEPSEEK_API_KEY", "deepseek-chat"),
-    "openrouter": (
-        "https://openrouter.ai/api/v1",
-        "OPENROUTER_API_KEY",
-        "nvidia/nemotron-3.5-lightning:free",
-    ),
-    "nvidia": (
-        "https://integrate.api.nvidia.com/v1",
-        "NVIDIA_API_KEY",
-        "nvidia/nemotron-3.5-lightning-30b-a3b",
-    ),
-    "custom": ("", "ULTRON_API_KEY", ""),  # any other: set ULTRON_API_BASE too
-}
 
 
 def _accepts_reasoning_effort(url: str, headers: dict[str, str]) -> bool:
