@@ -189,6 +189,11 @@ jobs:
           STABLE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          VERSION="${STABLE_TAG#desktop-v}"
+          if [[ "$VERSION" == *"+"* ]]; then
+            echo "::error::Unsupported stable desktop version with build metadata ('+'): $VERSION"
+            exit 1
+          fi
           if ! gh release view "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
               --title "Desktop $STABLE_TAG" --notes "Desktop application built from $GITHUB_SHA"

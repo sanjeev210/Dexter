@@ -92,6 +92,49 @@ def test_stable_desktop_release_rejects_build_metadata(tmp_path):
     assert "build metadata" in result.stdout
 
 
+def test_stable_draft_rejects_build_metadata_before_creating_release(tmp_path):
+    jobs = yaml.safe_load(DESKTOP_WORKFLOW.read_text())["jobs"]
+    script = next(
+        step["run"]
+        for step in jobs["clean-release"]["steps"]
+        if step.get("id") == "stable-draft"
+    )
+    gh = tmp_path / "gh"
+    calls_log = tmp_path / "gh-calls.jsonl"
+    gh.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "with open(os.environ['GH_CALLS_LOG'], 'a') as log:\n"
+        "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+    )
+    gh.chmod(0o755)
+    output = tmp_path / "github_output"
+    result = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", script],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "STABLE_TAG": "desktop-v1.1.1+195",
+            "GITHUB_REPOSITORY": "sanjeev210/Dexter",
+            "GITHUB_OUTPUT": str(output),
+            "GH_CALLS_LOG": str(calls_log),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert "build metadata" in result.stdout
+    calls = (
+        [json.loads(line) for line in calls_log.read_text().splitlines()]
+        if calls_log.exists()
+        else []
+    )
+    assert not any(call[:2] == ["release", "create"] for call in calls)
+    assert calls == []
+
+
 def test_download_aliases_reject_build_metadata(tmp_path):
     _, jobs = _build_steps()
     script = next(
