@@ -142,13 +142,24 @@ def test_download_aliases_reject_build_metadata(tmp_path):
         for step in jobs["publish-stable-release"]["steps"]
         if step["name"] == "Add stable download aliases"
     )
+    gh = tmp_path / "gh"
+    calls_log = tmp_path / "gh-calls.jsonl"
+    gh.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "with open(os.environ['GH_CALLS_LOG'], 'a') as log:\n"
+        "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+    )
+    gh.chmod(0o755)
     result = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", script],
         env={
             **os.environ,
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
             "STABLE_TAG": "desktop-v1.1.1+195",
             "GITHUB_REPOSITORY": "sanjeev210/Dexter",
             "RUNNER_TEMP": str(tmp_path / "runner temp"),
+            "GH_CALLS_LOG": str(calls_log),
         },
         capture_output=True,
         text=True,
@@ -157,6 +168,7 @@ def test_download_aliases_reject_build_metadata(tmp_path):
 
     assert result.returncode != 0
     assert "build metadata" in result.stdout
+    assert not calls_log.exists()
 
 
 def test_download_aliases_copy_the_verified_versioned_files(tmp_path):
@@ -240,7 +252,7 @@ def _write_release_check(
     tmp_path,
     expected_version,
     *,
-    mac_asset="Dexter.app.tar.gz",
+    mac_asset=None,
     linux_asset=None,
     windows_x64_asset=None,
     windows_arm64_asset=None,
@@ -252,6 +264,7 @@ def _write_release_check(
     # createUpdaterArtifacts: true as unzipped signatures, so latest.json
     # points at the AppImage, the MSI (preferred over NSIS on x64), and the
     # NSIS installer (the only bundle built for Windows ARM64).
+    mac_asset = mac_asset or f"Dexter_{asset_token}_universal.app.tar.gz"
     linux_asset = linux_asset or f"Dexter_{asset_token}_amd64.AppImage"
     windows_x64_asset = windows_x64_asset or f"Dexter_{asset_token}_x64_en-US.msi"
     windows_arm64_asset = windows_arm64_asset or f"Dexter_{asset_token}_arm64-setup.exe"
@@ -322,7 +335,6 @@ def _run_verify_release(tmp_path, expected_version):
 @pytest.mark.parametrize(
     "mac_asset",
     [
-        "Dexter.app.tar.gz",
         "Dexter_1.1.1+195_universal.app.tar.gz",
         "Dexter_1.1.1.195_universal.app.tar.gz",
     ],
@@ -335,12 +347,52 @@ def test_verify_release_accepts_signed_macos_updater_assets(tmp_path, mac_asset)
     assert result.returncode == 0, result.stderr
 
 
-def test_verify_release_accepts_tauri_action_normalized_updater_assets(tmp_path):
-    _write_release_check(tmp_path, "1.1.1+195")
+def test_verify_release_accepts_stable_version_without_build_metadata(tmp_path):
+    _write_release_check(tmp_path, "1.1.2")
+
+    result = _run_verify_release(tmp_path, "1.1.2")
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_verify_release_rejects_versionless_macos_updater_asset(tmp_path):
+    _write_release_check(tmp_path, "1.1.1+195", mac_asset="Dexter.app.tar.gz")
 
     result = _run_verify_release(tmp_path, "1.1.1+195")
 
-    assert result.returncode == 0, result.stderr
+    assert result.returncode != 0
+    assert "Unexpected macOS updater asset" in result.stderr
+
+
+def test_verify_release_rejects_updater_url_missing_from_release_assets(tmp_path):
+    _write_release_check(tmp_path, "1.1.1+195")
+    latest_path = tmp_path / "desktop-release-check" / "latest.json"
+    latest = json.loads(latest_path.read_text())
+    latest["platforms"]["linux-x86_64"]["url"] = (
+        "https://api.github.com/repos/sanjeev210/Dexter/releases/assets/999999"
+    )
+    latest_path.write_text(json.dumps(latest))
+
+    result = _run_verify_release(tmp_path, "1.1.1+195")
+
+    assert result.returncode != 0
+    assert (
+        "Updater URL for linux-x86_64 is not an asset in this release" in result.stderr
+    )
+
+
+def test_verify_release_rejects_latest_json_version_mismatch(tmp_path):
+    _write_release_check(tmp_path, "1.1.1+195")
+    latest_path = tmp_path / "desktop-release-check" / "latest.json"
+    latest = json.loads(latest_path.read_text())
+    latest["version"] = "1.1.1+194"
+    latest_path.write_text(json.dumps(latest))
+
+    result = _run_verify_release(tmp_path, "1.1.1+195")
+
+    assert result.returncode != 0
+    assert "1.1.1+194" in result.stderr
+    assert "1.1.1+195" in result.stderr
 
 
 def test_verify_release_rejects_stale_macos_updater_asset(tmp_path):
@@ -388,9 +440,9 @@ def test_verify_release_rejects_version_token_prefix_match(tmp_path, overrides):
 
 def test_verify_release_rejects_signature_mismatch(tmp_path):
     _write_release_check(tmp_path, "1.1.1+195")
-    (tmp_path / "desktop-release-check" / "Dexter.app.tar.gz.sig").write_text(
-        "tampered signature"
-    )
+    (
+        tmp_path / "desktop-release-check" / "Dexter_1.1.1.195_universal.app.tar.gz.sig"
+    ).write_text("tampered signature")
 
     result = _run_verify_release(tmp_path, "1.1.1+195")
 

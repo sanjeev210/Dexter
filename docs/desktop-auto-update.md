@@ -49,7 +49,7 @@ installers:
 
 | Platform | Updater artifact |
 |---|---|
-| macOS | `Dexter.app.tar.gz` (or `Dexter_<version>_universal.app.tar.gz`) |
+| macOS | `Dexter_<version>_universal.app.tar.gz` (with `+` normalized to `.` in uploaded names) |
 | Linux x86_64 | `Dexter_<version>_amd64.AppImage` |
 | Windows x86_64 | `Dexter_<version>_x64_en-US.msi` |
 | Windows ARM64 | `Dexter_<version>_arm64-setup.exe` (NSIS) |

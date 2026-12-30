@@ -692,7 +692,6 @@ jobs:
             `(?:^|[_-])${escapeRegExp(token)}(?:$|[_-])`
           ).test(filename);
           const macOSUpdaterNames = new Set([
-            'Dexter.app.tar.gz',
             `Dexter_${expected}_universal.app.tar.gz`,
             `Dexter_${expectedAssetToken}_universal.app.tar.gz`,
           ]);
