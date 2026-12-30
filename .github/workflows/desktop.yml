@@ -173,7 +173,8 @@ jobs:
 
   # Remove stale artifacts from the desktop-edge rolling pre-release so that
   # only the current build's files are available for download. (The stable
-  # `desktop-latest` channel the installed app polls is never cleaned here.)
+  # `desktop-latest` channel prepared for the currently disabled updater
+  # runtime is never cleaned here.)
   clean-release:
     needs: [validate]
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
@@ -445,8 +446,9 @@ jobs:
             # Explicit stable desktop release tag
             VERSION="${GITHUB_REF_NAME#desktop-v}"
             # Stable download aliases are matched by exact versioned asset
-            # names; GitHub normalizes '+' in uploaded filenames to '.', so
-            # build-metadata versions cannot safely enter the alias step.
+            # names; tauri-action normalizes '+' in artifact filenames to '.'
+            # client-side, so build-metadata versions cannot safely enter the
+            # alias step.
             if [[ "$VERSION" == *"+"* ]]; then
               echo "::error::Unsupported stable desktop version with build metadata ('+'): $VERSION"
               exit 1
@@ -458,8 +460,8 @@ jobs:
             # Auto-tagged rolling build from autotag.yml — use the same
             # version as the CLI/PyPI release so all surfaces stay in sync.
             # Rolling/dev builds go to the `desktop-edge` channel, NOT the
-            # `desktop-latest` channel the installed app polls — so users on
-            # stable are never auto-updated onto an unvetted dev build.
+            # `desktop-latest` channel reserved for stable builds — so stable
+            # users are never offered an unvetted dev build.
             VERSION="${GITHUB_REF_NAME#v}"
             echo "tag=desktop-edge" >> "$GITHUB_OUTPUT"
             echo "name=Desktop (Edge Build)" >> "$GITHUB_OUTPUT"
@@ -492,9 +494,8 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           # Tauri requires SemVer; MSI and NSIS read numeric build metadata as
           # the fourth numeric version component (limited to 65535 by MSI).
-          # RPM's Version field rejects '-' (rpm 0.30.2, used by Tauri CLI
-          # 2.12.4), while Debian and AppImage accept '+'. Keep the PEP 440
-          # tag for PyPI, but bundle 1.0.5.dev1182 as 1.0.5+1182.
+          # Keep the PEP 440 tag for PyPI, but bundle 1.0.5.dev1182 as
+          # 1.0.5+1182 (SemVer build metadata).
           # SemVer ignores build metadata for precedence, so edge versions
           # differing only by +DEV_NUMBER compare equal; edge-to-edge automatic
           # updater ordering is not supported. Stable X.Y.Z versions use normal
@@ -578,7 +579,8 @@ jobs:
       - name: Build and release
         id: tauri-build
         timeout-minutes: 120
-        uses: tauri-apps/tauri-action@v1
+        # Pinned to the verified full commit SHA for tauri-action v1.
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -679,8 +681,9 @@ jobs:
           const assetsByUrl = new Map(assets.map(asset => [asset.url, asset]));
           const assetsByName = new Map(assets.map(asset => [asset.name, asset]));
           const expected = process.env.EXPECTED_VERSION;
-          // tauri-action uploads release assets directly, but GitHub
-          // normalizes characters outside [A-Za-z0-9_-] (including '+') to '.'.
+          // tauri-action normalizes characters outside [A-Za-z0-9_-]
+          // (including '+') to '.' in asset filenames client-side before
+          // uploading them.
           const expectedAssetToken = expected.trim()
             .replace(/[^0-9A-Za-z_-]/g, '.')
             .replace(/\.\./g, '.');
@@ -755,11 +758,13 @@ jobs:
           STABLE_TAG: ${{ github.ref_name }}
         run: gh release edit "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
-  # When a stable `desktop-v*` release is published, repoint the
-  # `desktop-latest` auto-update channel (the endpoint the installed app
-  # polls) at it. The stable release's own `latest.json` already references
-  # this release's signed assets, so we copy it verbatim — installed apps are
-  # only ever offered vetted stable builds, never `desktop-edge` dev builds.
+  # When a stable `desktop-v*` release is published, mirror its `latest.json`
+  # into the `desktop-latest` auto-update channel. The shipped updater runtime
+  # is currently disabled (Phase 1); this keeps the channel ready for Phase 2
+  # rather than making the app poll it today. The stable release's own
+  # `latest.json` already references this release's signed assets, so we copy
+  # it verbatim — apps are only ever offered vetted stable builds, never
+  # `desktop-edge` dev builds.
   refresh-stable-channel:
     needs: [publish-stable-release]
     if: startsWith(github.ref, 'refs/tags/desktop-v')
@@ -790,7 +795,7 @@ jobs:
             gh release create desktop-latest --repo "$REPO" \
               --prerelease \
               --title "Desktop Auto-Update Channel" \
-              --notes "Auto-update channel pointer for the desktop app. Mirrors the latest stable \`desktop-v*\` release; the in-app updater polls this \`latest.json\`. Download the app from the latest stable release, not here."
+              --notes "Auto-update channel pointer for the desktop app. Mirrors the latest stable \`desktop-v*\` release for when the in-app updater is enabled (currently disabled). Download the app from the latest stable release, not here."
           fi
           gh release upload desktop-latest latest.json --repo "$REPO" --clobber
           echo "desktop-latest now mirrors ${STABLE_TAG}"

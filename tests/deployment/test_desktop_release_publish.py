@@ -57,7 +57,7 @@ def test_stable_publication_waits_for_every_build_and_manifest():
     assert jobs["refresh-stable-channel"]["needs"] == ["publish-stable-release"]
 
 
-def test_dev_release_version_is_rpm_safe_semver(tmp_path):
+def test_dev_release_version_uses_semver_build_metadata(tmp_path):
     result, outputs = _run_release_info(
         tmp_path, "refs/tags/v1.1.1.dev195", "v1.1.1.dev195"
     )
@@ -335,7 +335,7 @@ def test_verify_release_accepts_signed_macos_updater_assets(tmp_path, mac_asset)
     assert result.returncode == 0, result.stderr
 
 
-def test_verify_release_accepts_github_normalized_updater_assets(tmp_path):
+def test_verify_release_accepts_tauri_action_normalized_updater_assets(tmp_path):
     _write_release_check(tmp_path, "1.1.1+195")
 
     result = _run_verify_release(tmp_path, "1.1.1+195")
