@@ -272,6 +272,78 @@ def apply_exceptions(findings: list[dict], entries: list[dict]) -> list[dict]:
     return result
 
 
+def cargo_findings(path: Path) -> list[dict]:
+    """Extract exact (package, version, advisory) tuples from a cargo-deny report.
+
+    cargo-deny's ignore configuration is advisory-ID-wide. Its audit-compatible
+    JSON report is generated before ignores are applied, so validating this
+    report enforces the policy's exact package/version scope.
+    """
+    text = path.read_text(encoding="utf-8")
+    if not text.strip():
+        raise AuditError("Rust audit report is empty")
+    try:
+        whole = json.loads(text)
+    except json.JSONDecodeError:
+        objects = []
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                objects.append(json.loads(line))
+            except json.JSONDecodeError as exc:
+                raise AuditError(
+                    f"Malformed Rust audit report at line {lineno}"
+                ) from exc
+    else:
+        objects = whole if isinstance(whole, list) else [whole]
+
+    if not objects:
+        raise AuditError("Rust audit report contains no objects")
+    findings = []
+    seen = set()
+    for obj in objects:
+        if not isinstance(obj, dict):
+            raise AuditError("Malformed Rust audit report object")
+        vulnerabilities = obj.get("vulnerabilities")
+        warnings = obj.get("warnings")
+        if not isinstance(vulnerabilities, list) or not isinstance(warnings, dict):
+            raise AuditError("Incomplete Rust audit report")
+        groups = [("vulnerability", vulnerabilities)]
+        for kind, items in warnings.items():
+            if not isinstance(kind, str) or not isinstance(items, list):
+                raise AuditError("Malformed Rust audit warning group")
+            groups.append((kind, items))
+        for _kind, items in groups:
+            for item in items:
+                if not isinstance(item, dict):
+                    raise AuditError("Malformed Rust audit finding")
+                package = item.get("package")
+                advisory = item.get("advisory")
+                if not isinstance(package, dict) or not isinstance(advisory, dict):
+                    raise AuditError("Incomplete Rust audit finding")
+                name = package.get("name")
+                version = package.get("version")
+                advisory_id = advisory.get("id")
+                if not all(
+                    isinstance(value, str) and value
+                    for value in (name, version, advisory_id)
+                ):
+                    raise AuditError("Rust audit finding lacks package version or advisory")
+                key = (name, version, advisory_id)
+                if key in seen:
+                    continue
+                seen.add(key)
+                findings.append(
+                    {
+                        "name": name,
+                        "version": version,
+                        "advisory": advisory_id,
+                    }
+                )
+    return findings
+
+
 def cargo_config(entries: list[dict]) -> str:
     ignores = []
     for entry in entries:
@@ -296,9 +368,10 @@ def cargo_config(entries: list[dict]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["python", "cargo-config"])
+    parser.add_argument("mode", choices=["python", "cargo-config", "cargo-verify"])
     parser.add_argument("--lockfile", required=True, choices=sorted(LOCKFILES))
     parser.add_argument("--policy", default=".github/security/advisory-exceptions.json")
+    parser.add_argument("--report", help="cargo-deny JSON report for cargo-verify")
     parser.add_argument("--output", required=True)
     args = parser.parse_args(argv)
     output = Path(args.output)
@@ -312,7 +385,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.mode == "cargo-config":
             output.write_text(cargo_config(entries), encoding="utf-8")
             return 0
-        findings = apply_exceptions(python_findings(packages), entries)
+        if args.mode == "cargo-verify":
+            if not args.report:
+                raise AuditError("cargo-verify requires --report")
+            findings = cargo_findings(Path(args.report))
+        else:
+            findings = python_findings(packages)
+        findings = apply_exceptions(findings, entries)
         rejected = [f for f in findings if not f["excepted"]]
         report = {
             "lockfile": args.lockfile,

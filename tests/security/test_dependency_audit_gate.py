@@ -37,6 +37,18 @@ def policy_file(tmp_path, entries):
     return path
 
 
+def cargo_item(name, version, advisory):
+    return {
+        "package": {"name": name, "version": version},
+        "advisory": {"id": advisory},
+    }
+
+
+def valid_expiry():
+    today = dt.datetime.now(dt.timezone.utc).date()
+    return (today + dt.timedelta(days=30)).isoformat()
+
+
 def test_clean_complete_query_passes():
     packages = [{"name": "example", "version": "1.2.3"}]
     assert gate.python_findings(packages, lambda _: {"results": [{}]}) == []
@@ -379,3 +391,166 @@ def test_cli_new_advisory_is_a_failing_check(tmp_path, monkeypatch):
     assert result == 1
     report = json.loads(Path("report.json").read_text())
     assert report["findings"][0]["excepted"] is False
+
+
+def test_cargo_findings_reads_exact_tuples_from_vulnerabilities_and_warnings(tmp_path):
+    report = tmp_path / "rust-advisories.json"
+    report.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "vulnerabilities": [],
+                        "warnings": {
+                            "unmaintained": [
+                                cargo_item("example", "1.2.3", "RUSTSEC-2026-0001")
+                            ]
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "vulnerabilities": [
+                            cargo_item("other", "2.0.0", "RUSTSEC-2026-0002")
+                        ],
+                        "warnings": {
+                            "unmaintained": [
+                                cargo_item("example", "1.2.3", "RUSTSEC-2026-0001")
+                            ]
+                        },
+                    }
+                ),
+            ]
+        )
+    )
+    assert gate.cargo_findings(report) == [
+        {"name": "example", "version": "1.2.3", "advisory": "RUSTSEC-2026-0001"},
+        {"name": "other", "version": "2.0.0", "advisory": "RUSTSEC-2026-0002"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "",
+        "not json",
+        json.dumps({"vulnerabilities": []}),
+        json.dumps({"vulnerabilities": {}, "warnings": {}}),
+        json.dumps({"vulnerabilities": [], "warnings": {"unmaintained": [{}]}}),
+        json.dumps(
+            {
+                "vulnerabilities": [
+                    {
+                        "package": {"name": "example", "version": "1.2.3"},
+                        "advisory": {},
+                    }
+                ],
+                "warnings": {},
+            }
+        ),
+    ],
+)
+def test_malformed_cargo_report_fails_closed(tmp_path, contents):
+    report = tmp_path / "rust-advisories.json"
+    report.write_text(contents)
+    with pytest.raises(gate.AuditError):
+        gate.cargo_findings(report)
+
+
+def test_cargo_verify_accepts_exact_package_version_and_advisory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path("rust").mkdir()
+    Path("rust/Cargo.lock").write_text(
+        '[[package]]\nname="example"\nversion="1.2.3"\n'
+        'source="registry+https://github.com/rust-lang/crates.io-index"\n'
+    )
+    policy = policy_file(
+        tmp_path,
+        [
+            exception(
+                lockfile="rust/Cargo.lock",
+                advisories=["RUSTSEC-2026-0001"],
+                expires=valid_expiry(),
+            )
+        ],
+    )
+    Path("rust-advisories.json").write_text(
+        json.dumps(
+            {
+                "vulnerabilities": [],
+                "warnings": {
+                    "unmaintained": [
+                        cargo_item("example", "1.2.3", "RUSTSEC-2026-0001")
+                    ]
+                },
+            }
+        )
+    )
+    result = gate.main(
+        [
+            "cargo-verify",
+            "--lockfile",
+            "rust/Cargo.lock",
+            "--policy",
+            str(policy),
+            "--report",
+            "rust-advisories.json",
+            "--output",
+            "report.json",
+        ]
+    )
+    assert result == 0
+    report = json.loads(Path("report.json").read_text())
+    assert report["findings"][0]["excepted"] is True
+
+
+def test_cargo_verify_rejects_same_advisory_on_another_locked_version(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    Path("rust").mkdir()
+    Path("rust/Cargo.lock").write_text(
+        '[[package]]\nname="example"\nversion="1.2.3"\n'
+        'source="registry+https://github.com/rust-lang/crates.io-index"\n'
+        '[[package]]\nname="example"\nversion="1.2.4"\n'
+        'source="registry+https://github.com/rust-lang/crates.io-index"\n'
+    )
+    policy = policy_file(
+        tmp_path,
+        [
+            exception(
+                lockfile="rust/Cargo.lock",
+                advisories=["RUSTSEC-2026-0001"],
+                expires=valid_expiry(),
+            )
+        ],
+    )
+    Path("rust-advisories.json").write_text(
+        json.dumps(
+            {
+                "vulnerabilities": [],
+                "warnings": {
+                    "unmaintained": [
+                        cargo_item("example", "1.2.3", "RUSTSEC-2026-0001"),
+                        cargo_item("example", "1.2.4", "RUSTSEC-2026-0001"),
+                    ]
+                },
+            }
+        )
+    )
+    result = gate.main(
+        [
+            "cargo-verify",
+            "--lockfile",
+            "rust/Cargo.lock",
+            "--policy",
+            str(policy),
+            "--report",
+            "rust-advisories.json",
+            "--output",
+            "report.json",
+        ]
+    )
+    assert result == 1
+    report = json.loads(Path("report.json").read_text())
+    assert [finding["excepted"] for finding in report["findings"]] == [True, False]

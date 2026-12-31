@@ -93,6 +93,13 @@ jobs:
           cargo deny --manifest-path "$MANIFEST" --config "$RUNNER_TEMP/deny.toml" \
             --locked --format json check --audit-compatible-output advisories sources \
             > rust-advisories.json 2> rust-advisories-diagnostics.jsonl
+      - name: Verify Rust exceptions match exact package versions
+        env:
+          LOCKFILE: ${{ matrix.lockfile }}
+        run: >-
+          python scripts/security/audit_dependencies.py cargo-verify
+          --lockfile "$LOCKFILE" --report rust-advisories.json
+          --output rust-exceptions-audit.json
       - name: Upload audit report
         if: always()
         uses: actions/upload-artifact@v7
@@ -101,6 +108,7 @@ jobs:
           path: |
             rust-advisories.json
             rust-advisories-diagnostics.jsonl
+            rust-exceptions-audit.json
           if-no-files-found: error
 
   semgrep:
