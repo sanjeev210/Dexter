@@ -5,8 +5,8 @@ import types
 
 import httpx
 
+from ultron import cloud_providers as cp
 from ultron.cli import doctor_cmd as d
-from ultron.server import ultron_brain as b
 
 
 def test_a_provider_with_and_without_its_key(monkeypatch):
@@ -41,7 +41,7 @@ def test_omniroute_up_and_down(monkeypatch):
     monkeypatch.delenv("ULTRON_PROVIDER", raising=False)
     monkeypatch.delenv("OMNIROUTE_URL", raising=False)
     monkeypatch.delenv("OMNIROUTE_API_KEY", raising=False)
-    monkeypatch.setattr(b, "OMNIROUTE", "http://127.0.0.1:20128")
+    monkeypatch.setattr(cp, "DEFAULT_OMNIROUTE", "http://127.0.0.1:20128")
     monkeypatch.setattr("ultron.server.cloud_router._load_keys", lambda: {})
 
     def answer(status):
@@ -61,9 +61,27 @@ def test_omniroute_up_and_down(monkeypatch):
 
     monkeypatch.setattr(httpx, "get", down)
     assert d._check_cloud_brain().message == "OmniRoute does not answer"
-    monkeypatch.setattr(b, "PROVIDERS", None)
+    monkeypatch.setattr(cp, "PROVIDERS", None)
     monkeypatch.setenv("ULTRON_PROVIDER", "gemini")
     assert d._check_cloud_brain().message.startswith("Could not check")
+
+
+def test_provider_checks_work_without_fastapi_or_the_server(monkeypatch):
+    """Core-only installs have no [server] extra, so doctor must not import FastAPI."""
+    monkeypatch.delitem(sys.modules, "ultron.server.ultron_brain", raising=False)
+    monkeypatch.setitem(sys.modules, "fastapi", None)
+    monkeypatch.setenv("ULTRON_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "made-up-key")
+    monkeypatch.setattr("ultron.server.cloud_router._load_keys", lambda: {})
+
+    from ultron import first_run
+
+    assert "gemini" in first_run.providers()
+    keys = d._check_provider_keys()
+    assert keys.status == "ok" and keys.message.startswith("gemini (")
+    brain = d._check_cloud_brain()
+    assert brain.status == "ok" and brain.message.endswith(", key set")
+    assert "ultron.server.ultron_brain" not in sys.modules
 
 
 def test_the_microphone(monkeypatch):

@@ -369,14 +369,14 @@ def _check_cloud_brain(*, probe_remote: bool = False) -> CheckResult:
     import httpx
 
     try:
-        from ultron.server import ultron_brain
+        from ultron.cloud_providers import DEFAULT_OMNIROUTE, PROVIDERS
         from ultron.server.cloud_router import _load_keys
 
         # "Start Ultron.cmd" loads cloud-keys.env; a plain shell has not.
         env = {**_load_keys(), **{k: v for k, v in os.environ.items() if v}}
         name = env.get("ULTRON_PROVIDER", "").strip().lower()
-        if name in ultron_brain.PROVIDERS:
-            _, key_name, model = ultron_brain.PROVIDERS[name]
+        if name in PROVIDERS:
+            _, key_name, model = PROVIDERS[name]
             if not env.get(key_name, "").strip():
                 return CheckResult(
                     "Cloud brain", "warn", f"{name}: {key_name} is not set"
@@ -384,7 +384,7 @@ def _check_cloud_brain(*, probe_remote: bool = False) -> CheckResult:
             model = env.get("ULTRON_BRAIN_MODEL", "").strip() or model
             return CheckResult("Cloud brain", "ok", f"{name} ({model}), key set")
         url = env.get("OMNIROUTE_URL", "").strip().rstrip("/").removesuffix("/v1")
-        url = url or ultron_brain.OMNIROUTE
+        url = url or DEFAULT_OMNIROUTE
         if not probe_remote and not endpoint_is_loopback(url):
             return CheckResult(
                 "Cloud brain",
@@ -442,7 +442,7 @@ def _keys_env() -> Dict[str, str]:
 
 def _check_provider_keys() -> CheckResult:
     """Is the configured cloud provider usable (provider known, key present)?"""
-    from ultron.server.ultron_brain import PROVIDERS
+    from ultron.cloud_providers import PROVIDERS
 
     keys = _keys_env()
     provider = keys.get("ULTRON_PROVIDER", "").strip().lower()
