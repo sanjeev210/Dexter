@@ -92,57 +92,46 @@
     {
       "lockfile": "frontend/src-tauri/Cargo.lock",
       "package": "zvariant",
-      "version": "5.12.0",
+      "version": "5.15.2",
       "advisories": [
         "RUSTSEC-2026-0370"
       ],
-      "reason": "zbus 5 (required by the latest tauri-plugin-notification and tauri-plugin-single-instance releases) and zbus 4 (required by keyring 3 through secret-service 4, the OS credential-store backend) still use the standalone zvariant crate. This maintenance-only notice reflects its move into zbus 6; removing it requires those plugins to move to zbus 6 and a separate credential-backend migration.",
+      "reason": "The zbus 5.19.2 dependency stack still uses the standalone zvariant crate; RUSTSEC-2026-0370 is a maintenance-only migration notice, while the separate RUSTSEC-2026-0741 vulnerability is fixed by zvariant 5.15.2. Re-review this exact exception with the desktop zbus stack.",
       "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0370.html",
       "expires": "2027-03-10"
     },
     {
       "lockfile": "frontend/src-tauri/Cargo.lock",
       "package": "zbus_names",
-      "version": "4.3.2",
+      "version": "4.3.5",
       "advisories": [
         "RUSTSEC-2026-0371"
       ],
-      "reason": "zbus 5 (required by the latest tauri-plugin-notification and tauri-plugin-single-instance releases) and zbus 4 (required by keyring 3 through secret-service 4) still use the standalone zbus_names crate. This is a maintenance-only migration notice; retain the working credential backend until a separately validated zbus 6 migration.",
+      "reason": "zbus 5.19.2 requires zbus_names ^4.3.4 while the Tauri notification and single-instance plugins remain on zbus 5. RUSTSEC-2026-0371 is a maintenance-only migration notice for the standalone crate; re-review this exact exception with the desktop zbus stack.",
       "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0371.html",
       "expires": "2027-03-10"
     },
     {
       "lockfile": "frontend/src-tauri/Cargo.lock",
       "package": "zvariant_derive",
-      "version": "5.12.0",
+      "version": "5.15.1",
       "advisories": [
         "RUSTSEC-2026-0372"
       ],
-      "reason": "zbus 5 and zbus 4, still required by the latest Tauri notification and single-instance plugins and by the keyring 3 credential backend, use these standalone derive macros. This is a maintenance-only migration notice, not a vulnerability; changing the backend requires separate credential persistence validation.",
+      "reason": "The zbus 5.19.2 and zvariant 5.15.2 stack still uses standalone zvariant_derive 5.15.1. RUSTSEC-2026-0372 is a maintenance-only migration notice, not a vulnerability; re-review this exact exception with the desktop zbus stack.",
       "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0372.html",
       "expires": "2027-03-10"
     },
     {
-      "lockfile": "frontend/src-tauri/Cargo.lock",
-      "package": "zbus",
-      "version": "5.16.0",
+      "lockfile": "rust/Cargo.lock",
+      "package": "eventsource-stream",
+      "version": "0.2.3",
       "advisories": [
-        "RUSTSEC-2026-0724"
+        "RUSTSEC-2026-0733"
       ],
-      "reason": "Only zbus >=6.9.0 is patched; no zbus 5 fix was published. Locked parents tauri-plugin-notification 2.8.0 (latest stable 2.8.1 still uses zbus ^5) and tauri-plugin-single-instance 2.5.5 (latest stable, zbus ^5.9) block moving zbus 5 to 6.9.0, and switching to 3.0.0-alpha plugins is unvalidated. zbus is used only on Linux desktop D-Bus IPC; the flaw is a local peer denial of service, not code execution, and does not affect Android, Windows or macOS. Remove once stable plugins allow zbus >=6.9.0.",
-      "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0724.html",
-      "expires": "2027-03-10"
-    },
-    {
-      "lockfile": "frontend/src-tauri/Cargo.lock",
-      "package": "zbus",
-      "version": "6.3.0",
-      "advisories": [
-        "RUSTSEC-2026-0724"
-      ],
-      "reason": "Locked only by notify-rust 4.19.0 (from tauri-plugin-notification) on Linux desktop D-Bus notifications; local peer DoS only, not on Android, Windows or macOS. Patched zbus 6.9.0 satisfies notify-rust's zbus ^6 constraint and was verified with cargo update and cargo check of notify-rust 4.19.0 + zbus 6.9.0, but regenerating the 6434-line Cargo.lock is deferred to a normal git push so checksums cannot be corrupted. Short expiry pending the Cargo.lock-only zbus 6.9.0 bump.",
-      "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0724.html",
-      "expires": "2027-01-27"
+      "reason": "No compatible fixed release exists: RustSec lists no patched version, rig-core 0.31.0 requires eventsource-stream ^0.2.3, and the unaffected <0.2.0 releases do not satisfy that constraint. rig-core 0.43 removes this dependency but requires Rust 1.95, exceeding the workspace MSRV 1.89 and needing a separate API/MSRV migration. The locked path is rig-core 0.31.0 -> eventsource-stream 0.2.3; its SSE parser can panic on a leading UTF-8 BOM. Remove this exact-version exception with a compatible patch or validated rig-core upgrade.",
+      "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0733.html",
+      "expires": "2027-02-28"
     }
   ]
 }
