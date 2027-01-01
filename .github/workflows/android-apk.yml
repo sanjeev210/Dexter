@@ -82,7 +82,7 @@ jobs:
         run: ../frontend/node_modules/.bin/tauri android build --apk --debug --target aarch64
       - name: Run Android unit tests
         working-directory: android/src-tauri/gen/android
-        run: sh ./gradlew :app:testDebugUnitTest --no-daemon
+        run: sh ./gradlew :app:testUniversalDebugUnitTest --no-daemon
       - name: Verify APK identity, signature, ABI and Dexter branding
         run: |
           set -euo pipefail
