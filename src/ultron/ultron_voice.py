@@ -1,8 +1,10 @@
-"""Ultron's voice: a deep Edge neural voice plus a metallic, layered effect.
+"""Ultron's voice: a deep Edge neural voice, clean by default.
 
 Used by the desktop app, the HUD (/v1/ultron/speak) and Telegram voice notes.
-ponytail: plain numpy/scipy filters (comb + doubling + ring mod), no DSP library.
-Tune with ULTRON_VOICE / ULTRON_PITCH / ULTRON_FX (0 = clean, 1 = default, 2 = heavy).
+The old metallic, layered effect added comb ringing, a late echo and 46 Hz ring
+modulation; it is kept as an opt-in legacy effect because it audibly colours
+speech (see tests/test_ultron_voice_fx.py).
+Tune with ULTRON_VOICE / ULTRON_PITCH / ULTRON_FX (0 = clean default, 1 = legacy metallic, 2 = heavy).
 """
 
 from __future__ import annotations
@@ -38,14 +40,17 @@ def is_hindi(text: str) -> bool:
 
 
 def fx(audio: np.ndarray, sr: int, amount: float | None = None) -> np.ndarray:
-    """Metallic resonance + a second, slightly late voice + a faint digital buzz."""
-    from scipy.signal import butter, lfilter
+    """Opt-in legacy metallic effect; amount 0 (the default) returns clean audio.
 
-    k = float(os.environ.get("ULTRON_FX", "1")) if amount is None else amount
+    scipy is imported only when the effect is actually requested, so the clean
+    phone/desktop path has no scipy import cost on the first spoken reply.
+    """
+    k = float(os.environ.get("ULTRON_FX", "0")) if amount is None else amount
     x = audio.mean(axis=1) if audio.ndim > 1 else audio
     x = x.astype(np.float32)
     if k <= 0:
         return x
+    from scipy.signal import butter, lfilter
     d = int(sr * 0.0085)  # ~118 Hz comb = hollow metal-mask ring
     a = np.zeros(d + 1)
     a[0], a[d] = 1.0, -0.5
@@ -71,14 +76,20 @@ def warm() -> None:
 
     def load() -> None:
         import edge_tts  # noqa: F401
-        import scipy.signal  # noqa: F401
         import soundfile  # noqa: F401
+        # scipy is only needed for the opt-in legacy metallic effect. Keep it off the
+        # startup path unless that effect is enabled.
+        try:
+            if float(os.environ.get("ULTRON_FX", "0")) > 0:
+                import scipy.signal  # noqa: F401
+        except ValueError:
+            pass
 
     threading.Thread(target=load, name="ultron-voice-warm", daemon=True).start()
 
 
 def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
-    """Text -> (mono float32 audio with the Ultron effect, sample rate). Needs internet (Edge TTS)."""
+    """Text -> (mono float32 audio, sample rate). Clean unless legacy ULTRON_FX is set. Needs internet (Edge TTS)."""
     import edge_tts
     import soundfile as sf
 
@@ -113,7 +124,8 @@ if __name__ == "__main__":
 
     sr = 24000
     tone = np.sin(2 * np.pi * 220 * np.arange(sr) / sr).astype(np.float32) * 0.5
-    y = fx(tone, sr)
+    assert np.allclose(fx(tone, sr), tone)
+    y = fx(tone, sr, 1)
     assert (
         y.shape == tone.shape and np.max(np.abs(y)) <= 0.91 and not np.allclose(y, tone)
     )

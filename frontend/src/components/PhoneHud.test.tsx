@@ -140,3 +140,19 @@ it('keeps pilot guidance and lessons reachable without a fake card', () => {
   expect(off).toContain('Open Android settings');
   expect(render({ pilotCard: null })).not.toContain('Pilot is a premium feature');
 });
+
+it('uses the premium obsidian-gold palette with safe areas, a visualizer and reduced-motion fallback', () => {
+  const dark = render({ theme: 'dark' }, true);
+  for (const color of ['#08090d', '#f4eee2', '#e7bf78']) expect(dark).toContain(color);
+  const light = render({ theme: 'light' }, true);
+  for (const color of ['#f4efe6', '#1b1710', '#241605']) expect(light).toContain(color);
+  expect(light).toContain('--acc:color-mix(in srgb,var(--acc-raw) 42%,#241605)');
+  expect(light).toContain('env(safe-area-inset-top)');
+  expect(light).toContain('env(safe-area-inset-bottom)');
+  expect(light).toContain('env(safe-area-inset-left)');
+  expect(light).toContain('env(safe-area-inset-right)');
+  expect(light).toContain('class="ph-viz"');
+  expect((light.match(/class="ph-viz"[^>]*>(?:<i[^>]*><\/i>){5}/) ?? []).length).toBe(1);
+  expect(light).toContain('@keyframes ph-eq');
+  expect(light).toContain('.ph-viz i{transform:scaleY(.38)}');
+});

@@ -10,7 +10,7 @@ import { GemmaStep } from './PhoneSetup';
 
 type Props = Parameters<typeof PhoneSettings>[0];
 const settings: Props['settings'] = {
-  accent: 'dexter', ears: 'browser', lang: 'en-IN', engine: 'ultron', browserVoice: '', kokoroVoice: 'bf_emma', rate: 1, model: 'ultron-free',
+  accent: 'dexter', ears: 'browser', lang: 'en-IN', engine: 'ultron', browserVoice: '', kokoroVoice: 'bf_emma', ttsEngine: '', ttsVoice: '', rate: 1, model: 'ultron-free',
   replyStyle: 'short', callMe: 'sir', creator: '', autoListen: false, wakeWord: true, sensitivity: 3, pauseMs: 1600, bargeIn: true, look: 'orb', orb: 'neural',
   theme: 'dark',
 };

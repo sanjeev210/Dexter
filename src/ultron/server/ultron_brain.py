@@ -2700,7 +2700,7 @@ class _SpeakRequest(BaseModel):
 
 @ultron_router.post("/v1/ultron/speak")
 def ultron_speak(req: _SpeakRequest, request: Request) -> Response:
-    """Ultron's voice for the HUD: Edge neural voice + metallic effect, as WAV."""
+    """Ultron's voice for the HUD: Edge neural voice, clean by default, as WAV."""
     _check(request, json_body=True)
     from ultron import ultron_voice
 

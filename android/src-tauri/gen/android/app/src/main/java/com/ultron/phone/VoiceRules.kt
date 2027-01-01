@@ -22,6 +22,13 @@ object VoiceRules {
         }
     }
 
+    /** A voice can be spoken offline when installed, or online while the network voice is reachable. */
+    fun usable(v: VoiceInfo, unavailable: Set<String> = emptySet()): Boolean =
+        v.name !in unavailable && (v.installed || v.network)
+
+    /** Same accent as well as same language: Android locales are ISO-3 here (eng / IND). */
+    fun sameLocale(v: VoiceInfo, lang: String, country: String): Boolean = v.lang == lang && v.country == country
+
     /**
      * The best voice of that language and sex: the same country first, then offline, then quality.
      * An offline voice still to be downloaded stays silent; its online twin speaks meanwhile.
@@ -30,4 +37,42 @@ object VoiceRules {
         voices.filter { it.lang == lang && isMale(it.name) == male && (it.installed || it.network) }
             .sortedBy { it.name }
             .maxWithOrNull(compareBy({ it.country == country }, { !it.network }, { it.quality }))
+
+    /** Voices for the language, ready to offer in Settings: same accent first, then natural (higher quality). */
+    fun forLanguage(voices: List<VoiceInfo>, lang: String, country: String, unavailable: Set<String> = emptySet()): List<VoiceInfo> =
+        voices.filter { it.lang == lang && usable(it, unavailable) }
+            .sortedWith(
+                compareByDescending<VoiceInfo> { it.country == country }
+                    .thenBy { it.network }
+                    .thenByDescending { it.quality }
+                    .thenBy { it.name },
+            )
+
+    /**
+     * An explicitly chosen voice only when it is still present for that language and accent and
+     * hasn't failed on this engine. Otherwise null, so callers use pick() as the safe fallback
+     * instead of forcing an incompatible accent onto the engine.
+     */
+    fun explicit(
+        voices: List<VoiceInfo>,
+        name: String,
+        lang: String,
+        country: String,
+        unavailable: Set<String> = emptySet(),
+    ): VoiceInfo? = voices.firstOrNull { it.name == name && sameLocale(it, lang, country) && usable(it, unavailable) }
+
+    /** Explicit choice if valid, otherwise the best compatible voice of the same language and sex. */
+    fun resolve(
+        voices: List<VoiceInfo>,
+        requestedName: String,
+        lang: String,
+        country: String,
+        male: Boolean,
+        unavailable: Set<String> = emptySet(),
+    ): VoiceInfo? =
+        explicit(voices, requestedName, lang, country, unavailable)
+            ?: pick(usableFilter(voices, unavailable), lang, country, male)
+
+    private fun usableFilter(voices: List<VoiceInfo>, unavailable: Set<String>): List<VoiceInfo> =
+        voices.filter { usable(it, unavailable) }
 }

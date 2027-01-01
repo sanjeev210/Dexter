@@ -3,11 +3,14 @@
  * Records stage durations only; never logs transcripts, prompts, or provider data.
  */
 export type VoiceTimingStage =
+  | 'speech_end'
   | 'transcript_final'
   | 'response_handler'
   | 'command_decision'
   | 'first_token'
   | 'first_tts_enqueue'
+  | 'tts_first_audio'
+  | 'first_audible_playback'
   | 'turn_complete';
 
 export class VoiceTimer {
@@ -39,6 +42,21 @@ export class VoiceTimer {
     this.startedAt = null;
     this.seen.clear();
   }
+}
+
+export type VoiceTimingSummary = { count: number; median: number; p95: number };
+
+/**
+ * Median and nearest-rank p95 from real measured samples (milliseconds).
+ * Returns null when nothing has been measured yet: never invent a number.
+ */
+export function summarizeVoiceTimings(samples: readonly number[]): VoiceTimingSummary | null {
+  const xs = samples.filter((n) => Number.isFinite(n) && n >= 0).slice().sort((a, b) => a - b);
+  if (!xs.length) return null;
+  const mid = Math.floor(xs.length / 2);
+  const median = xs.length % 2 ? xs[mid] : (xs[mid - 1] + xs[mid]) / 2;
+  const rank = Math.min(xs.length, Math.max(1, Math.ceil(0.95 * xs.length)));
+  return { count: xs.length, median, p95: xs[rank - 1] };
 }
 
 export const voiceTimer = new VoiceTimer();

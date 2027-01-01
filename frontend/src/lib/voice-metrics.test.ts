@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { VoiceTimer, type VoiceTimingStage } from './voice-metrics';
+import { VoiceTimer, summarizeVoiceTimings, type VoiceTimingStage } from './voice-metrics';
 
 describe('VoiceTimer', () => {
   it('reports stage durations from the beginning of a listening cycle', () => {
@@ -52,15 +52,33 @@ describe('VoiceTimer', () => {
 
   it('accepts every declared stage', () => {
     const stages: VoiceTimingStage[] = [
+      'speech_end',
       'transcript_final',
       'response_handler',
       'command_decision',
       'first_token',
       'first_tts_enqueue',
+      'tts_first_audio',
+      'first_audible_playback',
       'turn_complete',
     ];
     const timer = new VoiceTimer(() => 1, () => undefined);
     timer.start();
     for (const stage of stages) expect(timer.mark(stage)).not.toBeNull();
+  });
+});
+
+describe('summarizeVoiceTimings', () => {
+  it('returns null until real samples exist', () => {
+    expect(summarizeVoiceTimings([])).toBeNull();
+    expect(summarizeVoiceTimings([Number.NaN, -1])).toBeNull();
+  });
+
+  it('computes median and nearest-rank p95 from sorted measurements', () => {
+    expect(summarizeVoiceTimings([10])).toEqual({ count: 1, median: 10, p95: 10 });
+    expect(summarizeVoiceTimings([100, 20, 60, 40, 80])).toEqual({ count: 5, median: 60, p95: 100 });
+    expect(summarizeVoiceTimings([10, 20, 30, 40])).toEqual({ count: 4, median: 25, p95: 40 });
+    const many = Array.from({ length: 100 }, (_, i) => i + 1);
+    expect(summarizeVoiceTimings(many)).toEqual({ count: 100, median: 50.5, p95: 95 });
   });
 });

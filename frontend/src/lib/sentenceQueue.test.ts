@@ -1,5 +1,48 @@
 import { describe, expect, it } from 'vitest';
-import { SentenceQueue } from './sentenceQueue';
+import { SentenceQueue, splitSpeakable } from './sentenceQueue';
+
+describe('splitSpeakable', () => {
+  it('emits complete sentences as soon as their punctuation and space arrive', () => {
+    expect(splitSpeakable('First sentence. Second par')).toEqual({
+      chunks: ['First sentence.'],
+      rest: 'Second par',
+    });
+    expect(splitSpeakable('Wait... really? Yes!')).toEqual({ chunks: ['Wait... really?'], rest: 'Yes!' });
+    expect(splitSpeakable('Wait... Next. After')).toEqual({ chunks: ['Wait... Next.'], rest: 'After' });
+  });
+
+  it('does not split common abbreviations or initials', () => {
+    expect(splitSpeakable('Dr. Smith met A. Friend today. Next')).toEqual({
+      chunks: ['Dr. Smith met A. Friend today.'],
+      rest: 'Next',
+    });
+  });
+
+  it('cuts an overlong unfinished sentence at a clause or word boundary', () => {
+    const long = 'This is a long opening clause that keeps going and going, and then it continues far beyond the phrase limit set here for speech';
+    const { chunks, rest } = splitSpeakable(long, { maxChars: 70 });
+    expect(chunks[0]).toBe('This is a long opening clause that keeps going and going,');
+    expect(chunks.join(' ') + ' ' + rest).toBe(long);
+    expect(rest.startsWith('and then')).toBe(true);
+  });
+
+  it('flushes the tail at the end of a reply', () => {
+    expect(splitSpeakable('A last sentence without punctuation', { flush: true })).toEqual({
+      chunks: ['A last sentence without punctuation'],
+      rest: '',
+    });
+    expect(splitSpeakable('One. Two', { flush: true })).toEqual({
+      chunks: ['One.', 'Two'],
+      rest: '',
+    });
+    expect(splitSpeakable('   ', { flush: true })).toEqual({ chunks: [], rest: '' });
+  });
+
+  it('handles Hindi danda punctuation and keeps non-speech text for the caller to filter', () => {
+    expect(splitSpeakable('नमस्ते। मैं ठीक हूँ')).toEqual({ chunks: ['नमस्ते।'], rest: 'मैं ठीक हूँ' });
+    expect(splitSpeakable('**', { flush: true }).chunks).toEqual(['**']);
+  });
+});
 
 describe('SentenceQueue', () => {
   it('starts every sentence immediately in order and drains once all finish', async () => {

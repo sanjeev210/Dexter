@@ -14,6 +14,15 @@ import { addPluginListener, invoke } from '@tauri-apps/api/core';
 import { authHeaders, isTauri } from './api';
 import { copyPcKeys, type Paid, type Provider } from './brain';
 import { parseTailnetAddress } from './qr';
+import {
+  normalizeEngineList,
+  normalizeVoiceChoice,
+  normalizeVoiceList,
+  type AndroidEngineList,
+  type AndroidTtsChoice,
+  type AndroidVoiceChoice,
+  type AndroidVoiceList,
+} from './androidTts';
 import { getLinkSecrets, LINK_SECRET_KEYS, saveLinkSecrets, useVault, type LinkSecrets } from './vault';
 
 export type PhoneLink = {
@@ -164,18 +173,61 @@ export async function fetchHistory(limit = 30): Promise<HistoryEntry[]> {
 // Android's WebView has no Web Speech API, so the app's VoicePlugin (Kotlin)
 // uses the phone's own recognizer and text-to-speech.
 
+function voiceEvent<T>(event: string, handler: (payload: T) => void): Promise<() => void> {
+  let active = true;
+  return addPluginListener<T>('ultronvoice', event, (payload) => {
+    if (active) handler(payload);
+  }).then((listener) => () => {
+    active = false;
+    void listener.unregister().catch(() => undefined);
+  });
+}
+
 /** Live partial transcript while Android is still listening. Returns an unsubscribe function. */
 export async function onVoicePartial(handler: (text: string) => void): Promise<() => void> {
-  let active = true;
-  const listener = await addPluginListener<{ text?: unknown }>('ultronvoice', 'partial', (payload) => {
-    if (!active) return;
+  return voiceEvent<{ text?: unknown }>('partial', (payload) => {
     const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
     if (text) handler(text);
   });
-  return () => {
-    active = false;
-    void listener.unregister().catch(() => undefined);
+}
+
+/** The Android recognizer heard the end of speech. Returns an unsubscribe function. */
+export async function onVoiceSpeechEnd(handler: () => void): Promise<() => void> {
+  return voiceEvent<unknown>('speechEnd', () => handler());
+}
+
+/** Native TTS started playing an utterance. Returns an unsubscribe function. */
+export async function onVoiceTtsStart(handler: (id: string) => void): Promise<() => void> {
+  return voiceEvent<{ id?: unknown }>('ttsStart', (payload) => handler(typeof payload?.id === 'string' ? payload.id : ''));
+}
+
+/** Native TTS produced its first audio chunk for an utterance. Returns an unsubscribe function. */
+export async function onVoiceTtsAudio(handler: (id: string, bytes: number) => void): Promise<() => void> {
+  return voiceEvent<{ id?: unknown; bytes?: unknown }>('ttsAudio', (payload) => {
+    const bytes = typeof payload?.bytes === 'number' ? payload.bytes : 0;
+    if (bytes > 0) handler(typeof payload?.id === 'string' ? payload.id : '', bytes);
+  });
+}
+
+/** Android TTS engines installed on this phone and which one is active. */
+export async function listAndroidEngines(): Promise<AndroidEngineList> {
+  return normalizeEngineList(await invoke<unknown>('plugin:ultronvoice|listEngines'));
+}
+
+/** Android TTS voices, sorted for `lang` (e.g. en-IN), with the persisted choice/status. */
+export async function listAndroidVoices(lang = ''): Promise<AndroidVoiceList> {
+  return normalizeVoiceList(await invoke<unknown>('plugin:ultronvoice|listVoices', { lang }));
+}
+
+/** Apply and persist the chosen Android TTS engine/voice. Reports any safe fallback. */
+export async function setAndroidVoice(choice: AndroidTtsChoice): Promise<AndroidVoiceChoice> {
+  const args = {
+    engine: choice.engine ?? '',
+    voice: choice.voice ?? '',
+    lang: choice.lang ?? 'en-US',
+    male: choice.male ?? true,
   };
+  return normalizeVoiceChoice(await invoke<unknown>('plugin:ultronvoice|setVoice', args));
 }
 
 export const LISTEN_TIMEOUT_MS = 20000;
@@ -197,8 +249,17 @@ export async function listenOnce(lang: string, timeoutMs = LISTEN_TIMEOUT_MS): P
   }
 }
 
-export async function speakNative(text: string, lang: string, male: boolean, rate: number): Promise<void> {
-  await invoke('plugin:ultronvoice|speak', { text, lang, male, rate });
+export async function speakNative(
+  text: string,
+  lang: string,
+  male: boolean,
+  rate: number,
+  opts: { voice?: string; engine?: string } = {},
+): Promise<void> {
+  const args: Record<string, unknown> = { text, lang, male, rate };
+  if (opts.voice) args.voice = opts.voice;
+  if (opts.engine) args.engine = opts.engine;
+  await invoke('plugin:ultronvoice|speak', args);
 }
 
 export function stopNative(): void {

@@ -305,9 +305,9 @@ class TelegramChannel(BaseChannel):
             from ultron.speech._tts_discovery import get_tts_backend
 
             spoken = re.sub(r"[*_#`>~]|\[(.*?)\]\(.*?\)", r"\1", content).strip()
-            try:  # Ultron's voice (online Edge voice + metallic effect)
+            try:  # Ultron's voice (online Edge neural voice, clean by default)
                 samples, rate = ultron_voice.synth(spoken)
-            except Exception:  # offline: local Kokoro with the same effect
+            except Exception:  # offline: local Kokoro, same voice tuning
                 speech = load_config().speech
                 self._tts = self._tts or get_tts_backend(speech.tts_backend)
                 if self._tts is None:

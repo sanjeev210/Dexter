@@ -6,6 +6,15 @@ export type Notes = { version: string; items: [title: string, text: string][] };
 
 export const NOTES: Notes[] = [
   {
+    version: '1.0.7',
+    items: [
+      ['A new look', 'The phone home screen is redesigned in obsidian, ivory and champagne gold, with a responsive voice visualizer, refined quick commands and clearer light and dark themes.'],
+      ['Your own phone voice', 'Pick the Android speech engine and voice in Settings, Voice and language. Dexter remembers your choice, offers voices that fit your language and accent, and falls back safely if one is removed.'],
+      ['Quicker replies', 'Dexter starts speaking as soon as a sentence is ready, queues sentences in order, and no longer waits for an extra audio check in standalone mode.'],
+      ['Cleaner voice', 'The old metallic effect is off by default for a clearer neural voice; ULTRON_FX=1 brings it back on your PC.'],
+    ],
+  },
+  {
     version: '1.0.6',
     items: [
       ['Updates from inside the app', 'Dexter tells you when a new version is out and installs it when you say so. Look yourself in Settings, About and help.'],

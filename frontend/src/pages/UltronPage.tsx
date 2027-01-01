@@ -3,7 +3,7 @@ import type React from 'react';
 import { useNavigate } from 'react-router';
 import { ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio } from '../lib/api';
-import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, onPhone, onVoicePartial, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
+import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, onPhone, onVoicePartial, onVoiceSpeechEnd, onVoiceTtsAudio, onVoiceTtsStart, saveLink, setAndroidVoice, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isHindi, replyIn } from '../lib/language';
 import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
@@ -36,7 +36,8 @@ import { ErrorReportPanel } from '../components/ErrorReportPanel';
 import type { ErrorReportInput } from '../lib/errorReport';
 import { voiceTimer } from '../lib/voice-metrics';
 import { ListenGuard } from '../lib/listenGuard';
-import { SentenceQueue } from '../lib/sentenceQueue';
+import { SentenceQueue, splitSpeakable } from '../lib/sentenceQueue';
+import { DEXTER_GOLD, DEXTER_SPLASH } from '../lib/phonePalette';
 
 /**
  * Ultron voice mode — a holographic HUD around a reactive core.
@@ -56,7 +57,7 @@ type Look = 'orb' | 'humanoid';
 type Line = { role: 'user' | 'ultron' | 'system'; text: string; meta?: string; at?: number };
 
 const ACCENTS = {
-  dexter: { label: 'Dexter', c: '#3ee6ff' },
+  dexter: { label: 'Dexter', c: DEXTER_GOLD },
   neon: { label: 'Neon blue', c: '#2f9bff' },
   arc: { label: 'Arc cyan', c: '#3ee6ff' },
   crimson: { label: 'Crimson', c: '#ff4d5e' },
@@ -87,6 +88,8 @@ export type Settings = {
   engine: 'ultron' | 'browser' | 'kokoro';
   browserVoice: string; // '' = best British voice available
   kokoroVoice: string;
+  ttsEngine: string; // Android TTS engine package; '' = phone default engine
+  ttsVoice: string; // Android TTS voice name; '' = best matching voice
   rate: number;
   model: 'ultron-free' | 'qwen3.5:2b';
   replyStyle: 'short' | 'detailed';
@@ -109,6 +112,8 @@ const DEFAULTS: Settings = {
   engine: 'ultron',
   browserVoice: '',
   kokoroVoice: 'bm_george',
+  ttsEngine: '',
+  ttsVoice: '',
   rate: 1.05,
   model: 'ultron-free',
   replyStyle: 'short',
@@ -156,11 +161,13 @@ function loadSettings(): Settings {
     const saved = JSON.parse(localStorage.getItem('ultron.settings') || '{}');
     // Ultron -> Dexter: move old saved settings onto Dexter's voice and colour once.
     if (saved.ultron !== 2) Object.assign(saved, { ultron: 2, engine: 'ultron', accent: 'dexter' });
-    // The brand accent was renamed from Ultron's red to Dexter's cyan: older saves still hold the old key.
+    // The brand accent was renamed from Ultron's red to Dexter's gold: older saves still hold the old key.
     if (saved.accent === 'ultron') saved.accent = 'dexter';
     // An older build saved the humanoid as an orb style; it is a separate look now.
     if (saved.orb !== 'neural' && saved.orb !== 'classic') delete saved.orb;
     if (saved.theme !== 'system' && saved.theme !== 'light' && saved.theme !== 'dark') delete saved.theme;
+    if (typeof saved.ttsEngine !== 'string') delete saved.ttsEngine;
+    if (typeof saved.ttsVoice !== 'string') delete saved.ttsVoice;
     // Phone, once: everyone starts with the neural orb, then chooses their own default in Settings.
     if (onPhone() && !saved.look) Object.assign(saved, { look: 'orb', orb: 'neural' });
     return { ...DEFAULTS, ...saved };
@@ -259,7 +266,7 @@ async function* streamTokens(url: string, body: object, signal: AbortSignal, hea
   }
 }
 
-/** Ultron's voice from the local server (deep neural voice + metallic effect). */
+/** Dexter's voice from the local server (deep neural voice, clean by default). */
 async function ultronSpeech(text: string, signal?: AbortSignal): Promise<Blob> {
   const r = await fetch(hub() + '/v1/ultron/speak', {
     method: 'POST',
@@ -668,6 +675,30 @@ export function UltronPage() {
       return next;
     });
 
+  // Keep Android's persisted engine/voice in step with Settings on launch and changes.
+  useEffect(() => {
+    if (!onPhone()) return;
+    if (!settings.ttsEngine && !settings.ttsVoice) return;
+    void setAndroidVoice({
+      engine: settings.ttsEngine,
+      voice: settings.ttsVoice,
+      lang: settings.lang,
+      male: isMaleVoice(settings.kokoroVoice),
+    }).catch(() => undefined);
+  }, [settings.ttsEngine, settings.ttsVoice, settings.lang, settings.kokoroVoice]);
+
+  const resetSettings = () => {
+    update(DEFAULTS);
+    if (onPhone()) {
+      void setAndroidVoice({
+        engine: DEFAULTS.ttsEngine,
+        voice: DEFAULTS.ttsVoice,
+        lang: DEFAULTS.lang,
+        male: isMaleVoice(DEFAULTS.kokoroVoice),
+      }).catch(() => undefined);
+    }
+  };
+
   // Ultron's look (orb or humanoid) is saved on the server, so a voice command, this panel and the
   // Settings page agree. It is kept apart from the orb settings: switching must not restart the mic loop.
   const [look, setLookState] = useState<Look>(onPhone() ? settings.look : 'orb');
@@ -957,6 +988,29 @@ export function UltronPage() {
     };
   }, []);
 
+  // Android voice timing: end of speech, first TTS audio chunk, playback start.
+  useEffect(() => {
+    if (!onPhone()) return;
+    let dead = false;
+    const offs: (() => void)[] = [];
+    const keep = (p: Promise<() => void>) =>
+      void p
+        .then((off) => {
+          if (dead) off();
+          else offs.push(off);
+        })
+        .catch(() => undefined);
+    keep(onVoiceSpeechEnd(() => {
+      if (phoneEarsRef.current) voiceTimer.mark('speech_end');
+    }));
+    keep(onVoiceTtsAudio(() => voiceTimer.mark('tts_first_audio')));
+    keep(onVoiceTtsStart(() => voiceTimer.mark('first_audible_playback')));
+    return () => {
+      dead = true;
+      offs.forEach((off) => off());
+    };
+  }, []);
+
   /** Back to listening if the mic is live, else standby. */
   const resume = useCallback(() => {
     if (onPhone()) {
@@ -980,7 +1034,9 @@ export function UltronPage() {
           setHeardLive('');
           if (!active()) return;
           if (!said) return resumeRef.current();
-          // The phone's recognizer gives no audio to check: refused while a yes is pending (#81).
+          // Standalone has no PC server with a pending "yes" (#81): answer without a round trip.
+          // Linked still asks the PC, because it may be holding an action for confirmation.
+          if (!isSynced()) return heardRef.current(said);
           void checkNoAudio().then((v) => {
             if (!active()) return; // stopped or replaced while the check was pending
             if (v.owner) return heardRef.current(said);
@@ -1016,6 +1072,7 @@ export function UltronPage() {
     }
     const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
     if (runId !== runIdRef.current) return;
+    voiceTimer.mark('tts_first_audio');
     await new Promise<void>((resolve) => {
       const src = ctx.createBufferSource();
       src.buffer = buf;
@@ -1023,6 +1080,7 @@ export function UltronPage() {
       src.onended = () => resolve();
       sourceRef.current = src;
       src.start();
+      voiceTimer.mark('first_audible_playback');
     });
     sourceRef.current = null;
   }, []);
@@ -1035,12 +1093,22 @@ export function UltronPage() {
         // Hindi needs a Hindi voice: an English one mangles it
         const hindi = isHindi(text);
         // Android's WebView has no speechSynthesis: the phone's own voice instead.
-        if (onPhone()) return void speakNative(text, hindi ? 'hi-IN' : s.lang, isMaleVoice(s.kokoroVoice), s.rate).catch(() => undefined).then(resolve);
+        if (onPhone())
+          return void speakNative(text, hindi ? 'hi-IN' : s.lang, isMaleVoice(s.kokoroVoice), s.rate, {
+            voice: s.ttsVoice,
+            engine: s.ttsEngine,
+          })
+            .catch(() => undefined)
+            .then(resolve);
         const u = new SpeechSynthesisUtterance(text);
         const v = hindi ? speechSynthesis.getVoices().find((x) => x.lang === 'hi-IN') : pickBrowserVoice(s.browserVoice);
         if (v) u.voice = v;
         if (hindi) u.lang = 'hi-IN';
         u.rate = s.rate;
+        u.onstart = () => {
+          voiceTimer.mark('tts_first_audio');
+          voiceTimer.mark('first_audible_playback');
+        };
         u.onend = u.onerror = () => resolve();
         speechSynthesis.speak(u);
       }),
@@ -1271,11 +1339,9 @@ export function UltronPage() {
         spokenRef.current = shown;
         replyRef.current = cleanForSpeech(full);
         setLog((l) => [...l.slice(0, -1), { ...l[l.length - 1], role: 'ultron', text: shown }]);
-        let m: RegExpMatchArray | null;
-        while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
-          speak(m[1]);
-          pending = pending.slice(m[0].length);
-        }
+        const split = splitSpeakable(pending);
+        pending = split.rest;
+        for (const chunk of split.chunks) speak(chunk);
       };
       // The brain adds live data, Gmail, PC control, memory and reminders,
       // streamed so speech starts on the first sentence. If it fails before
@@ -1387,7 +1453,7 @@ export function UltronPage() {
         if (!isSynced()) setLog((l) => l.slice(0, -1)); // standalone: keep the note saying why
         else setLog((l) => [...l.slice(0, -2), { role: 'system', text: `Ignored “${text}” (my own voice).` }]);
       }
-      speak(pending);
+      for (const chunk of splitSpeakable(pending, { flush: true }).chunks) speak(chunk);
       await playing;
       if (queue) await queue.drain();
       voiceTimer.mark('turn_complete');
@@ -1932,16 +1998,16 @@ export function UltronPage() {
           <svg viewBox="0 0 120 120" width="120" height="120" fill="none">
             <defs>
               <radialGradient id="dxc" cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stopColor="#eafcff" />
-                <stop offset="40%" stopColor="#3ee6ff" stopOpacity="0.85" />
-                <stop offset="100%" stopColor="#3ee6ff" stopOpacity="0" />
+                <stop offset="0%" stopColor={DEXTER_SPLASH.core} />
+                <stop offset="40%" stopColor={DEXTER_SPLASH.gold} stopOpacity="0.85" />
+                <stop offset="100%" stopColor={DEXTER_SPLASH.gold} stopOpacity="0" />
               </radialGradient>
             </defs>
-            <circle cx="60" cy="60" r="56" stroke="#3ee6ff" strokeOpacity="0.16" strokeWidth="1" />
-            <circle cx="60" cy="60" r="45" stroke="#8b5cf6" strokeOpacity="0.42" strokeWidth="1" />
-            <circle cx="60" cy="60" r="33" stroke="#3ee6ff" strokeOpacity="0.6" strokeWidth="1.2" />
+            <circle cx="60" cy="60" r="56" stroke={DEXTER_SPLASH.gold} strokeOpacity="0.16" strokeWidth="1" />
+            <circle cx="60" cy="60" r="45" stroke={DEXTER_SPLASH.bronze} strokeOpacity="0.42" strokeWidth="1" />
+            <circle cx="60" cy="60" r="33" stroke={DEXTER_SPLASH.gold} strokeOpacity="0.6" strokeWidth="1.2" />
             <circle cx="60" cy="60" r="19" fill="url(#dxc)" />
-            <circle cx="60" cy="60" r="6.5" fill="#eafcff" />
+            <circle cx="60" cy="60" r="6.5" fill={DEXTER_SPLASH.core} />
           </svg>
         </div>
         <div className="jv-brand">DEXTER</div>
@@ -2468,7 +2534,7 @@ export function UltronPage() {
           onPage={goSettings}
           settings={settings}
           update={update}
-          onReset={() => (update(DEFAULTS), setLook(DEFAULTS.look))}
+          onReset={() => (resetSettings(), setLook(DEFAULTS.look))}
           onLook={(l, orb) => (update({ look: l, orb }), setLook(l))}
           accents={ACCENTS}
           pcVoices={KOKORO_VOICES}
@@ -2535,7 +2601,7 @@ export function UltronPage() {
             <label>
               Core
               <select value={settings.orb} onChange={(e) => update({ orb: e.target.value as Settings['orb'] })}>
-                <option value="neural">Neural orb (red dust cloud, reacts to every state)</option>
+                <option value="neural">Neural orb (living dust cloud, reacts to every state)</option>
                 <option value="classic">Classic web (lighter, no WebGL)</option>
               </select>
             </label>
@@ -2570,7 +2636,7 @@ export function UltronPage() {
             <label>
               Voice engine
               <select value={settings.engine} onChange={(e) => update({ engine: e.target.value as Settings['engine'] })}>
-                <option value="ultron">Dexter (deep, metallic)</option>
+                <option value="ultron">Dexter (deep neural voice)</option>
                 <option value="browser">Instant (browser neural voices)</option>
                 <option value="kokoro">Kokoro (local, ~3 s per sentence)</option>
               </select>
@@ -2741,7 +2807,7 @@ export function UltronPage() {
             <button className="jv-reset" onClick={() => (setShowSettings(false), setTour(0))}>
               Replay the setup tour
             </button>
-            <button className="jv-reset" onClick={() => update(DEFAULTS)}>
+            <button className="jv-reset" onClick={resetSettings}>
               Reset to defaults
             </button>
             <button className="jv-reset" onClick={() => (setShowSettings(false), setSupport(true))}>
@@ -2874,7 +2940,7 @@ const CSS = `
 .jv-pair code{user-select:all;word-break:break-all;color:var(--acc)}
 .jv-splash{position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:var(--bg);pointer-events:none;animation:jv-splash 2.2s ease forwards}
 .jv-splash .jv-orb{animation:dx-breathe 2.2s ease-in-out}
-.jv-splash .jv-brand{font-size:34px;letter-spacing:.3em;margin-left:.3em;text-shadow:none;background:linear-gradient(100deg,#3ee6ff,#8b5cf6);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 0 16px rgba(62,230,255,.45))}
+.jv-splash .jv-brand{font-size:34px;letter-spacing:.3em;margin-left:.3em;text-shadow:none;background:linear-gradient(100deg,#e7bf78,#8a5a18);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 0 16px rgba(231,191,120,.45))}
 @keyframes jv-splash{0%,75%{opacity:1}100%{opacity:0;visibility:hidden}}
 @keyframes dx-breathe{0%,100%{transform:scale(1);opacity:.9}50%{transform:scale(1.05);opacity:1}}
 @media (prefers-reduced-motion:reduce){.jv-splash{display:none}}

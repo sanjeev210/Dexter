@@ -79,7 +79,7 @@ You can use either one alone. If you have both, [link them](#pc-and-phone-togeth
 
 ### 💻 On the PC
 
-- **Hands-free.** The "Dexter" wake word and speech-to-text run offline. Answers come back in a deep, metallic voice.
+- **Hands-free.** The "Dexter" wake word and speech-to-text run offline. Answers come back in a deep neural voice, clean by default. The old metallic effect is opt-in with `ULTRON_FX=1`.
 - **Voice ID.** It learns your voice on your PC and ignores the ones it doesn't recognise, like the TV or a friend shouting "Dexter".
 - **Pilot.** It drives Windows apps and websites with its own red cursor, and reuses the windows and tabs you already have open. Press **Esc twice** or move the mouse to stop it.
 - **Instant commands.** Time, volume, media, brightness, lock and opening apps take about 0.1 s, with no AI call.

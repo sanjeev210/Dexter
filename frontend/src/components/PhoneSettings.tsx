@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ArrowLeft, AudioLines, ChevronRight, CircleHelp, Cpu, Download, ExternalLink, Heart, History, KeyRound, MessageSquareText, Monitor, Palette, ShieldCheck, type LucideIcon } from 'lucide-react';
 import { cloudNames, errorText, openKeyPage } from '../lib/brain';
-import type { PhoneLink } from '../lib/phone';
+import { onPhone, type PhoneLink } from '../lib/phone';
+import { voiceLabel } from '../lib/androidTts';
+import { useAndroidTts } from '../lib/useAndroidTts';
 import { allowPilot } from '../lib/pilot';
 import { onPhoneModels, type PhoneLine } from '../lib/phoneUi';
 import { NOTES, type Notes } from '../lib/releaseNotes';
@@ -108,6 +110,15 @@ export function PhoneSettings(p: Props) {
   const version = p.updates.mine.split('-')[0];
   const found = p.updates.update?.version;
   const male = s.kokoroVoice[1] === 'm';
+  const android = useAndroidTts({
+    enabled: onPhone() && page === 'voice' && (!p.linked || s.engine === 'browser'),
+    engine: s.ttsEngine,
+    voice: s.ttsVoice,
+    lang: s.lang,
+    male,
+    rate: s.rate,
+    onChange: update,
+  });
   const voiceName = !p.linked || s.engine !== 'browser' ? (male ? 'Male' : 'Female') : 'Phone voice';
   const log = p.log ?? [];
   const models = onPhoneModels(link, gemma?.state === 'ready');
@@ -230,7 +241,7 @@ export function PhoneSettings(p: Props) {
               <label>
                 Voice engine
                 <select value={s.engine} onChange={(e) => update({ engine: e.target.value as Settings['engine'] })}>
-                  <option value="ultron">Dexter (deep, metallic)</option>
+                  <option value="ultron">Dexter (natural neural voice)</option>
                   <option value="browser">Phone voice (instant)</option>
                   <option value="kokoro">Kokoro (your PC, about 3 s per sentence)</option>
                 </select>
@@ -239,13 +250,15 @@ export function PhoneSettings(p: Props) {
             {!p.linked ? (
               <Pick name="Voice" now={male ? 'bm_george' : 'bf_emma'} from={[['bm_george', 'Male'], ['bf_emma', 'Female']]} onPick={(v) => update({ kokoroVoice: v })} />
             ) : s.engine === 'browser' ? (
-              <label>
-                Voice
-                <select value={s.browserVoice} onChange={(e) => update({ browserVoice: e.target.value })}>
-                  <option value="">Auto (best British voice)</option>
-                  {p.phoneVoices.filter((v) => /^en/i.test(v.lang)).map((v) => <option key={v.name} value={v.name}>{v.name} · {v.lang}</option>)}
-                </select>
-              </label>
+              !onPhone() && (
+                <label>
+                  Voice
+                  <select value={s.browserVoice} onChange={(e) => update({ browserVoice: e.target.value })}>
+                    <option value="">Auto (best British voice)</option>
+                    {p.phoneVoices.filter((v) => /^en/i.test(v.lang)).map((v) => <option key={v.name} value={v.name}>{v.name} · {v.lang}</option>)}
+                  </select>
+                </label>
+              )
             ) : (
               <label>
                 Voice
@@ -253,6 +266,47 @@ export function PhoneSettings(p: Props) {
                   {p.pcVoices.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
                 </select>
               </label>
+            )}
+            {onPhone() && (!p.linked || s.engine === 'browser') && (
+              <>
+                <h3 className="ps-section-title">Phone voice (Android TTS)</h3>
+                <label>
+                  Android engine
+                  <select value={s.ttsEngine} onChange={(e) => android.chooseEngine(e.target.value)} disabled={android.saving}>
+                    <option value="">Automatic (phone default engine)</option>
+                    {android.engines.map((e) => (
+                      <option key={e.id} value={e.id}>{e.label}{e.default ? ' · default' : ''}</option>
+                    ))}
+                    {s.ttsEngine && !android.engines.some((e) => e.id === s.ttsEngine) && (
+                      <option value={s.ttsEngine}>Saved: {s.ttsEngine}</option>
+                    )}
+                  </select>
+                </label>
+                <label>
+                  Android voice
+                  <select value={s.ttsVoice} onChange={(e) => android.chooseVoice(e.target.value)} disabled={android.saving}>
+                    <option value="">Automatic (best matching voice)</option>
+                    {android.voices.map((v) => (
+                      <option key={v.id} value={v.id}>{voiceLabel(v)}</option>
+                    ))}
+                    {s.ttsVoice && !android.voices.some((v) => v.id === s.ttsVoice) && (
+                      <option value={s.ttsVoice}>Saved: {s.ttsVoice} (unavailable or checking)</option>
+                    )}
+                  </select>
+                </label>
+                <p className="jv-hint" role="status">{android.error || android.status}</p>
+                <p className="jv-hint">Natural voices for your language and accent come first. If a saved voice is removed, Dexter falls back to the best matching voice.</p>
+                <div className="ps-tts-actions">
+                  <button type="button" className="jv-reset" onClick={android.testVoice} disabled={android.testing}>
+                    {android.testing ? 'Speaking…' : 'Test voice'}
+                  </button>
+                  {android.testing && <button type="button" className="jv-reset" onClick={android.stopTest}>Stop</button>}
+                  <button type="button" className="jv-reset" onClick={android.refresh} disabled={android.loading}>
+                    {android.loading ? 'Checking…' : 'Refresh voices'}
+                  </button>
+                  {!!s.ttsVoice && <button type="button" className="jv-reset" onClick={android.chooseAutomatic}>Use best voice</button>}
+                </div>
+              </>
             )}
             <label>
               <span>Speaking speed <output>{s.rate.toFixed(2)}×</output></span>
@@ -540,6 +594,7 @@ const CSS = `
 .ps-theme button{min-height:48px;border:0;border-radius:16px;background:none;color:var(--muted);font:500 15px "Geist Variable",sans-serif;transition:background .2s,color .2s}
 .ps-theme button[aria-pressed=true]{background:var(--text);color:var(--bg-deep);box-shadow:0 2px 8px rgba(0,0,0,.15)}
 .ps input[type=radio]{flex:none;width:24px;height:24px;margin:0;accent-color:var(--acc)}
+.ps-tts-actions{display:flex;flex-wrap:wrap;gap:8px}.ps-tts-actions .jv-reset{flex:1 1 140px;margin:0}
 .ps-text{padding:16px 18px;font-size:16px;line-height:1.45;color:var(--text)}.ps-text b{font-size:17px}
 .ps-text p{margin:4px 0 0;color:var(--muted);text-wrap:pretty}.ps-text q{display:block;margin-top:8px;color:var(--text)}
 .ps h3{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px;margin:0 0 10px;font:500 18px/1.3 "Geist Variable",sans-serif;color:var(--text)}
