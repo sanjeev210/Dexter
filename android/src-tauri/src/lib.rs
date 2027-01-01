@@ -59,6 +59,28 @@ fn update<R: Runtime>() -> TauriPlugin<R> {
         .build()
 }
 
+/// Hands-free wake phrase: optional foreground microphone service with a visible Stop.
+fn wake<R: Runtime>() -> TauriPlugin<R> {
+    Builder::new("ultronwake")
+        .setup(|_app, _api| {
+            #[cfg(target_os = "android")]
+            _api.register_android_plugin("com.ultron.phone", "WakeWordPlugin")?;
+            Ok(())
+        })
+        .build()
+}
+
+/// Explicit MediaProjection screen sharing: user consent every session, on-demand frames only.
+fn screen<R: Runtime>() -> TauriPlugin<R> {
+    Builder::new("ultronscreen")
+        .setup(|_app, _api| {
+            #[cfg(target_os = "android")]
+            _api.register_android_plugin("com.ultron.phone", "ScreenPlugin")?;
+            Ok(())
+        })
+        .build()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -67,6 +89,8 @@ pub fn run() {
         .plugin(pilot())
         .plugin(command())
         .plugin(update())
+        .plugin(wake())
+        .plugin(screen())
         .run(tauri::generate_context!())
         .expect("error while running Ultron");
 }

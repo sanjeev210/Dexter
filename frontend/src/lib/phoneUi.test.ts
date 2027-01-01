@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { filterHistory, modelBadge, onPhoneModels } from './phoneUi';
+import { connectionLabel, filterHistory, modelBadge, onPhoneModels, pcLinkStatus, phoneConnectionState } from './phoneUi';
 import type { PhoneLink } from './phone';
 
 const base: PhoneLink = {
@@ -47,6 +47,27 @@ describe('onPhoneModels', () => {
 
   it('is empty when nothing can answer on the phone', () => {
     expect(onPhoneModels(base, false, {})).toEqual([]);
+  });
+});
+
+describe('phone connection state', () => {
+  it('reports a real checking, linked, unreachable, standalone or unpaired state', () => {
+    const paired = { ...base, address: 'https://my-pc.tail1.ts.net', key: 'key' };
+    expect(phoneConnectionState(paired, false, true)).toBe('checking');
+    expect(phoneConnectionState(paired, true)).toBe('linked');
+    expect(phoneConnectionState(paired, false)).toBe('unreachable');
+    expect(phoneConnectionState({ ...paired, standalone: true }, true)).toBe('standalone');
+    expect(phoneConnectionState(base, false)).toBe('unpaired');
+  });
+
+  it('never labels an unanswered or unpaired PC as linked or plain standalone', () => {
+    expect(connectionLabel('checking')).toMatch(/Checking/);
+    expect(connectionLabel('linked')).toBe('Linked to your PC');
+    expect(connectionLabel('unreachable')).toBe('PC not answering · using this phone');
+    expect(connectionLabel('standalone')).toBe('Standalone · this phone only');
+    expect(connectionLabel('unpaired')).toBe('Not linked to a PC');
+    expect(pcLinkStatus('unreachable')).toContain('using this phone');
+    expect(pcLinkStatus('unpaired')).toBe('Not linked yet');
   });
 });
 

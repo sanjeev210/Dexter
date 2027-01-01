@@ -22,7 +22,6 @@ const base: Props = {
   vision: false,
   pilot: false,
   pilotCard: null,
-  onPilot: vi.fn(),
   onPilotCard: vi.fn(),
   draft: '',
   orb: <div data-orb-mock />,
@@ -95,17 +94,43 @@ it('offers quick shortcuts for real instant commands', () => {
   expect(html).toContain('aria-label="Quick commands"');
 });
 
-it('keeps the microphone, stop, text input, camera and Pilot controls', () => {
+it('keeps the microphone, stop, text input and camera controls without the old phone crosshair', () => {
   const idle = render();
   expect(idle).toContain('id="ph-input"');
   expect(idle).toContain('aria-label="Talk"');
   expect(idle).toContain('aria-label="Open the camera"');
-  expect(idle).toContain('aria-label="Switch Pilot on"');
+  expect(idle).not.toContain('aria-label="Switch Pilot on"');
+  expect(idle).not.toContain('lucide-crosshair');
   const busy = render({ phase: 'thinking', orbState: 'easy' });
   expect(busy).toContain('aria-label="Stop"');
   const typed = render({ draft: 'hello', phase: 'listening', orbState: 'listen' });
   expect(typed).toContain('aria-label="Send"');
   expect(typed).toContain('value="hello"');
+});
+
+it('shows honest connection state, confirmations and hands-free/screen/voice banners', () => {
+  expect(render({ connection: 'Checking PC link…' })).toContain('Checking PC link…');
+  expect(render({ connection: 'PC not answering · using this phone' })).toContain('PC not answering · using this phone');
+  const confirm = render({ pendingPrompt: 'Open the dialer for 123? Say yes to continue or no to cancel.' });
+  expect(confirm).toContain('role="alertdialog"');
+  expect(confirm).toContain('Open the dialer for 123?');
+  expect(confirm).toContain('Yes, do it');
+  expect(confirm).toContain('No, cancel');
+  const wake = render({
+    wake: { running: true, paused: true, phrase: 'Hey Nova', lang: 'en-IN', error: '' },
+    screen: { sharing: true, pending: false, error: '' },
+    voiceIssue: 'Phone voice failed: not ready',
+    onScreenLook: vi.fn(),
+  });
+  expect(wake).toContain('Hands-free on');
+  expect(wake).toContain('Say “Hey Nova”');
+  expect(wake).toContain('paused');
+  expect(wake).toContain('Screen sharing on');
+  expect(wake).toContain('Look at screen');
+  expect(wake).toContain('Phone voice failed: not ready');
+  expect(wake).toContain('role="alert"');
+  const pending = render({ screen: { sharing: false, pending: true, error: '' } });
+  expect(pending).toContain('Waiting for Android’s screen sharing permission…');
 });
 
 it('supports dark and light themes with responsive and reduced-motion CSS', () => {

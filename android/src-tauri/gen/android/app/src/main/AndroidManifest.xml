@@ -6,6 +6,12 @@
 
     <!-- Vision: asked for the first time you open the camera. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Optional hands-free wake service and explicit screen sharing foreground services. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- Android 13+: the persistent hands-free/screen-sharing notification. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- "Wake me at 7": hands it to your clock app. Android grants this without asking. -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <!-- Updates (UpdatePlugin.kt): lets Dexter open Android's installer for its own new version. Android asks you each time. -->
@@ -47,6 +53,25 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Explicit screen sharing consent prompt (MediaProjection). -->
+        <activity
+            android:name=".ScreenCaptureActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Hands-free wake phrase: optional, user-switched-on, persistent notification with Stop. -->
+        <service
+            android:name=".WakeWordService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <!-- Screen sharing: starts only after MediaProjection consent, visible notification with Stop. -->
+        <service
+            android:name=".ScreenCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <!-- Pilot: off until you switch it on in Android's Accessibility settings. Only Android can start it. -->
         <service

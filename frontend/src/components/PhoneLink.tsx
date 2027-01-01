@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ScanLine, X } from 'lucide-react';
 import { cloudNames, pcKeys } from '../lib/brain';
 import { readQr, type PhoneLink } from '../lib/phone';
+import { connectionLabel, type PhoneConnectionState } from '../lib/phoneUi';
 import { linkCode, parseTailnetAddress, qr, readLinkCode } from '../lib/qr';
 import { CAM_CSS, openCam } from './PhoneVision';
 
@@ -35,6 +36,7 @@ export function validateManualLink(addressRaw: string, keyRaw: string): { addres
 export function PhoneLinkSettings(p: {
   link: PhoneLink;
   linked: boolean;
+  connection?: PhoneConnectionState;
   onChange: (l: PhoneLink) => void;
   onSave: (l: PhoneLink) => void;
   onScan: () => void;
@@ -70,11 +72,19 @@ export function PhoneLinkSettings(p: {
       ) : (
         <>
           <p className="jv-hint" role="status">
-            {p.linked
-              ? `Linked to ${link.address.replace('https://', '')}. Same brain, tools and chat as your PC.`
-              : paired
-                ? 'Your PC isn’t answering, so Dexter runs on this phone until it does.'
-                : 'On your PC, open Dexter, then Settings, Phone, Pair my phone. Scan the code it shows.'}
+            {p.connection && p.connection !== 'linked' && p.connection !== 'checking'
+              ? p.connection === 'unreachable'
+                ? `${connectionLabel(p.connection)}. Dexter runs on this phone until your PC answers.`
+                : paired
+                  ? `${connectionLabel(p.connection)}. Scan a new code or type the address again.`
+                  : 'Not linked yet. On your PC, open Dexter, then Settings, Phone, Pair my phone. Scan the code it shows.'
+              : p.linked
+                ? `${connectionLabel('linked')} — ${link.address.replace('https://', '')}. Same brain, tools and chat as your PC.`
+                : p.connection === 'checking' || paired
+                  ? p.connection === 'checking'
+                    ? connectionLabel('checking')
+                    : 'Your PC isn’t answering, so Dexter runs on this phone until it does.'
+                  : 'On your PC, open Dexter, then Settings, Phone, Pair my phone. Scan the code it shows.'}
           </p>
           <button className="jv-reset jv-go" onClick={p.onScan}>
             <ScanLine size={18} aria-hidden /> {paired ? 'Scan a new code' : 'Scan the QR code'}

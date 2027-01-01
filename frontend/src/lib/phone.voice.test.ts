@@ -161,3 +161,132 @@ describe('listenOnce', () => {
     expect(calls).toEqual(['plugin:ultronvoice|listen', 'plugin:ultronvoice|stop']);
   });
 });
+
+import {
+  captureScreen,
+  normalizeScreenCapture,
+  normalizeScreenStatus,
+  normalizeWakeStatus,
+  onScreenStatus,
+  onWakeStatus,
+  onWakeWord,
+  pauseWakeWord,
+  resumeWakeWord,
+  screenShareStatus,
+  setWakeWordPhrase,
+  startScreenShare,
+  startWakeWord,
+  stopScreenShare,
+  stopWakeWord,
+  wakeWordStatus,
+} from './phone';
+
+describe('hands-free wake-word bridge', () => {
+  it('normalizes status payloads with safe defaults', () => {
+    expect(normalizeWakeStatus(null)).toEqual({ running: false, paused: false, phrase: '', lang: '', error: '' });
+    expect(normalizeWakeStatus({ running: true, paused: 'yes', phrase: 'Hey Nova', error: 3 })).toEqual({
+      running: true,
+      paused: false,
+      phrase: 'Hey Nova',
+      lang: '',
+      error: '',
+    });
+  });
+
+  it('invokes start/stop/pause/resume/status/setPhrase with the exact names and arguments', async () => {
+    const calls: Array<[string, unknown]> = [];
+    native.invoke = async (cmd, args) => {
+      calls.push([cmd, args]);
+      return { running: true, paused: false, phrase: 'Hey Nova', lang: 'en-IN', error: '' };
+    };
+    await startWakeWord('Hey Nova', 'en-IN');
+    await pauseWakeWord();
+    await resumeWakeWord();
+    await setWakeWordPhrase('Hey Nova');
+    await wakeWordStatus();
+    await stopWakeWord();
+    expect(calls).toEqual([
+      ['plugin:ultronwake|start', { phrase: 'Hey Nova', lang: 'en-IN' }],
+      ['plugin:ultronwake|pause', undefined],
+      ['plugin:ultronwake|resume', undefined],
+      ['plugin:ultronwake|setPhrase', { phrase: 'Hey Nova' }],
+      ['plugin:ultronwake|status', undefined],
+      ['plugin:ultronwake|stop', undefined],
+    ]);
+  });
+
+  it('subscribes to wake events and status, then unregisters', async () => {
+    const offUnregister = vi.fn<() => Promise<void>>(async () => undefined);
+    native.unregister = offUnregister;
+    const wakes: Array<[string, string]> = [];
+    const statuses: Array<{ running: boolean; paused: boolean; phrase: string }> = [];
+    const offWake = await onWakeWord((raw, command) => wakes.push([raw, command]));
+    const offStatus = await onWakeStatus((s) => statuses.push(s));
+    expect(native.listeners.map((l) => [l.plugin, l.event])).toEqual([
+      ['ultronwake', 'wake'],
+      ['ultronwake', 'status'],
+    ]);
+    native.listeners[0].cb({ raw: 'Hey Nova open camera', command: 'open camera' });
+    native.listeners[0].cb({ raw: 42, command: 42 });
+    native.listeners[1].cb({ running: true, paused: true, phrase: 'Hey Nova', lang: 'en-IN', error: '' });
+    expect(wakes).toEqual([
+      ['Hey Nova open camera', 'open camera'],
+      ['', ''],
+    ]);
+    expect(statuses).toEqual([{ running: true, paused: true, phrase: 'Hey Nova', lang: 'en-IN', error: '' }]);
+    offWake();
+    offStatus();
+    native.listeners[0].cb({ raw: 'late', command: 'late' });
+    expect(wakes).toHaveLength(2);
+    expect(offUnregister).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('screen sharing bridge', () => {
+  it('normalizes screen status and capture payloads', () => {
+    expect(normalizeScreenStatus({ sharing: true, pending: false, error: 'no' })).toEqual({ sharing: true, pending: false, error: 'no' });
+    expect(normalizeScreenStatus(undefined)).toEqual({ sharing: false, pending: false, error: '' });
+    expect(normalizeScreenCapture({ ok: true, dataUrl: 'data:image/jpeg;base64,AA', width: 640, height: 480, blank: false, message: 'ok' })).toEqual({
+      ok: true,
+      dataUrl: 'data:image/jpeg;base64,AA',
+      width: 640,
+      height: 480,
+      blank: false,
+      message: 'ok',
+    });
+    expect(normalizeScreenCapture({ ok: true, blank: true, width: 'bad' })).toEqual({
+      ok: true,
+      dataUrl: '',
+      width: 0,
+      height: 0,
+      blank: true,
+      message: '',
+    });
+  });
+
+  it('invokes start/stop/status/capture and forwards screen status events', async () => {
+    const calls: Array<[string, unknown]> = [];
+    native.invoke = async (cmd, args) => {
+      calls.push([cmd, args]);
+      if (cmd === 'plugin:ultronscreen|capture') return { ok: false, blank: true, message: 'black screen' };
+      return { sharing: true, pending: false, error: '' };
+    };
+    await startScreenShare();
+    await screenShareStatus();
+    expect(await captureScreen()).toEqual({ ok: false, dataUrl: '', width: 0, height: 0, blank: true, message: 'black screen' });
+    await stopScreenShare();
+    expect(calls).toEqual([
+      ['plugin:ultronscreen|start', undefined],
+      ['plugin:ultronscreen|status', undefined],
+      ['plugin:ultronscreen|capture', undefined],
+      ['plugin:ultronscreen|stop', undefined],
+    ]);
+
+    const states: unknown[] = [];
+    const off = await onScreenStatus((s) => states.push(s));
+    expect(native.listeners[0]).toMatchObject({ plugin: 'ultronscreen', event: 'status' });
+    native.listeners[0].cb({ sharing: false, pending: true, error: 'waiting' });
+    expect(states).toEqual([{ sharing: false, pending: true, error: 'waiting' }]);
+    off();
+  });
+});

@@ -9,6 +9,52 @@ import type { PhoneLink } from './phone';
 
 export type PhoneLine = { role: 'user' | 'ultron' | 'system'; text: string; at?: number };
 
+/**
+ * What the phone is really doing right now. `checking` is shown until the first real
+ * reachability probe finishes; `unreachable` means a PC is paired but did not answer;
+ * `unpaired` means the user chose the PC mode but has not linked one yet.
+ */
+export type PhoneConnectionState = 'checking' | 'linked' | 'unreachable' | 'standalone' | 'unpaired';
+
+export function phoneConnectionState(link: PhoneLink, reachable: boolean, checking = false): PhoneConnectionState {
+  if (link.standalone) return 'standalone';
+  if (!link.address.trim() || !link.key.trim()) return 'unpaired';
+  if (checking) return 'checking';
+  return reachable ? 'linked' : 'unreachable';
+}
+
+/** Short, honest wording for the HUD and Settings. Never calls an unreachable PC "linked". */
+export function connectionLabel(state: PhoneConnectionState): string {
+  switch (state) {
+    case 'checking':
+      return 'Checking PC link…';
+    case 'linked':
+      return 'Linked to your PC';
+    case 'unreachable':
+      return 'PC not answering · using this phone';
+    case 'standalone':
+      return 'Standalone · this phone only';
+    default:
+      return 'Not linked to a PC';
+  }
+}
+
+/** Settings row wording for "Your PC". */
+export function pcLinkStatus(state: PhoneConnectionState): string {
+  switch (state) {
+    case 'checking':
+      return 'Checking…';
+    case 'linked':
+      return 'Linked';
+    case 'unreachable':
+      return 'Not answering · using this phone';
+    case 'standalone':
+      return 'Standalone';
+    default:
+      return 'Not linked yet';
+  }
+}
+
 export type PhoneModel = { provider: string; model: string; local: boolean };
 
 /** Real models that can answer on the phone right now, in the order Dexter tries them. */

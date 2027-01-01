@@ -1,13 +1,14 @@
 import { onBackButtonPress } from '@tauri-apps/api/app';
 import '@fontsource-variable/geist';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowUp, Camera, ChevronRight, Crosshair, GraduationCap, History, MessageSquareText, Mic, Orbit, PersonStanding, Play, Settings2, Sparkles, Square, Trash2, X } from 'lucide-react';
+import { ArrowUp, Camera, ChevronRight, GraduationCap, History, MessageSquareText, Mic, Orbit, PersonStanding, Play, Settings2, Sparkles, Square, Trash2, X } from 'lucide-react';
 import { openKeyPage } from '../lib/brain';
 import { allowPilot } from '../lib/pilot';
 import { lessons, unlearn, type Lesson } from '../lib/teach';
 import type { OrbState } from '../lib/orbStates';
 import type { ResolvedPhoneTheme } from '../lib/phoneTheme';
 import type { ModelBadge, PhoneLine } from '../lib/phoneUi';
+import type { ScreenStatus, WakeStatus } from '../lib/phone';
 import {
   DEXTER_DARK as D,
   DEXTER_LIGHT as L,
@@ -101,6 +102,7 @@ function Lessons({ onRun }: { onRun: (name: string) => void }) {
 export function PhoneHud(p: {
   phase: Phase;
   linked: boolean;
+  connection?: string; // honest PC link state (checking, linked, unreachable, standalone, unpaired)
   local: boolean; // Gemma, on this phone, is answering
   log: Line[];
   heard: string;
@@ -111,8 +113,15 @@ export function PhoneHud(p: {
   vision: boolean;
   pilot: boolean;
   pilotCard: 'old' | 'off' | 'ready' | null; // the pop-up at every switch-on
-  onPilot: () => void;
   onPilotCard: (next: 'close' | 'start' | 'coffee') => void;
+  wake?: WakeStatus | null;
+  screen?: ScreenStatus | null;
+  voiceIssue?: string;
+  pendingPrompt?: string | null;
+  onConfirm?: (yes: boolean) => void;
+  onScreenLook?: () => void;
+  onScreenStop?: () => void;
+  onWakeStop?: () => void;
   draft: string;
   orb: ReactNode;
   activity: ReactNode;
@@ -170,7 +179,7 @@ export function PhoneHud(p: {
       <header className="ph-top">
         <div className="ph-id">
           <b><img className="ph-logo" src="/dexter-mark.png" alt="" aria-hidden />DEXTER</b>
-          <span className={p.linked ? 'on' : ''}>{p.linked ? 'Linked to your PC' : 'Standalone'}</span>
+          <span className={p.linked ? 'on' : ''}>{p.connection ?? (p.linked ? 'Linked to your PC' : 'Standalone')}</span>
         </div>
         <div className="ph-actions">
           <button type="button" className="ph-ico" onClick={() => p.onSheet('history')} aria-label="Open conversation history">
@@ -187,6 +196,45 @@ export function PhoneHud(p: {
           </button>
         </div>
       </header>
+
+      {!!p.pendingPrompt && (
+        <section className="ph-confirm" role="alertdialog" aria-label="Confirm action">
+          <p>{p.pendingPrompt}</p>
+          <div className="ph-confirm-actions">
+            <button type="button" className="ph-confirm-yes" onClick={() => p.onConfirm?.(true)}>Yes, do it</button>
+            <button type="button" className="ph-confirm-no" onClick={() => p.onConfirm?.(false)}>No, cancel</button>
+          </div>
+        </section>
+      )}
+
+      {(p.wake?.running || p.wake?.error || p.screen?.sharing || p.screen?.pending || p.screen?.error || p.voiceIssue) && (
+        <section className="ph-banners" aria-label="Hands-free and screen sharing">
+          {p.wake?.running && (
+            <div className="ph-banner" role="status">
+              <Mic size={16} aria-hidden />
+              <span>
+                <b>Hands-free on</b>
+                <small>Say “{p.wake.phrase || 'Dexter'}”{p.wake.paused ? ' · paused' : ''}</small>
+              </span>
+              <button type="button" className="ph-banner-stop" onClick={p.onWakeStop}>Stop</button>
+            </div>
+          )}
+          {p.wake?.error && <p className="ph-banner ph-banner-error" role="alert">{p.wake.error}</p>}
+          {p.screen?.sharing && (
+            <div className="ph-banner ph-banner-screen" role="status">
+              <span>
+                <b>Screen sharing on</b>
+                <small>Frames are captured only when you ask.</small>
+              </span>
+              {p.onScreenLook && <button type="button" className="ph-banner-action" onClick={p.onScreenLook}>Look at screen</button>}
+              <button type="button" className="ph-banner-stop" onClick={p.onScreenStop}>Stop</button>
+            </div>
+          )}
+          {p.screen?.pending && <p className="ph-banner" role="status">Waiting for Android’s screen sharing permission…</p>}
+          {p.screen?.error && <p className="ph-banner ph-banner-error" role="alert">{p.screen.error}</p>}
+          {p.voiceIssue && <p className="ph-banner ph-banner-error" role="alert">{p.voiceIssue}</p>}
+        </section>
+      )}
 
       <button
         type="button"
@@ -254,9 +302,6 @@ export function PhoneHud(p: {
       <form className={`ph-dock ph-dock-${phase}`} onSubmit={submit}>
         <button type="button" className={`ph-ico ${p.vision ? 'on' : ''}`} onClick={p.onVision} aria-pressed={p.vision} aria-label={p.vision ? 'Close the camera' : 'Open the camera'}>
           <Camera size={22} />
-        </button>
-        <button type="button" className={`ph-ico ${p.pilot ? 'on' : ''}`} onClick={p.onPilot} aria-pressed={p.pilot} aria-label={p.pilot ? 'Switch Pilot off' : 'Switch Pilot on'}>
-          <Crosshair size={22} />
         </button>
         <label className="sr-only" htmlFor="ph-input">Message Dexter</label>
         <input id="ph-input" value={p.draft} onChange={(e) => p.onDraft(e.target.value)} placeholder={p.pilot ? 'What should I do?' : p.vision ? 'Ask about this' : 'Ask Dexter'} autoComplete="off" enterKeyHint="send" />
@@ -413,6 +458,20 @@ const CSS = `
 .ph-model-go{flex:none;color:var(--dim)}
 .ph-model-setup{border-color:color-mix(in srgb,var(--acc) 46%,var(--edge))}
 .ph-model-setup .ph-model-top{color:var(--acc)}
+.ph-confirm,.ph-banners{flex:none;display:flex;flex-direction:column;gap:8px;margin:2px 14px 4px}
+.ph-confirm{padding:14px;border:1px solid color-mix(in srgb,var(--warm) 48%,var(--edge));border-radius:20px;background:var(--surface);box-shadow:var(--shadow)}
+.ph-confirm p{margin:0;font-size:15px;line-height:1.42;color:var(--text)}
+.ph-confirm-actions{display:flex;gap:8px}
+.ph-confirm-actions button{flex:1;min-height:44px;border-radius:22px;font:600 14px "Geist Variable",sans-serif}
+.ph-confirm-yes{border:0;background:var(--text);color:var(--bg-deep)}
+.ph-confirm-no{border:1px solid var(--edge);background:none;color:var(--text)}
+.ph-banner{display:flex;align-items:center;gap:10px;margin:0;padding:9px 12px;border:1px solid var(--edge);border-radius:16px;background:var(--surface);font-size:13px;line-height:1.35;color:var(--text)}
+.ph-banner>span{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.ph-banner b{font-size:13px;font-weight:600}.ph-banner small{font-size:11.5px;color:var(--muted)}
+.ph-banner-error{border-color:color-mix(in srgb,var(--danger) 45%,var(--edge));color:var(--danger)}
+.ph-banner button{flex:none;min-height:34px;padding:0 11px;border:1px solid var(--edge);border-radius:17px;background:none;color:var(--text);font:500 12px "Geist Variable",sans-serif}
+.ph-banner .ph-banner-stop{border-color:color-mix(in srgb,var(--danger) 48%,var(--edge));color:var(--danger)}
+.ph-banner-screen{border-color:color-mix(in srgb,var(--warm) 44%,var(--edge))}
 /* the living core: matte obsidian glass, champagne rings, CSS equalizer */
 .ph-core{flex:0 1 auto;align-self:center;position:relative;isolation:isolate;display:block;width:min(86vw,40dvh,344px);aspect-ratio:1;min-height:0;margin:auto 0 0;padding:0;border:0;background:none;border-radius:50%;transition:opacity .3s}
 .ph-core::before{content:"";position:absolute;inset:3%;z-index:-1;border-radius:50%;pointer-events:none;

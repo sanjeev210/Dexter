@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ArrowLeft, AudioLines, ChevronRight, CircleHelp, Cpu, Download, ExternalLink, Heart, History, KeyRound, MessageSquareText, Monitor, Palette, ShieldCheck, type LucideIcon } from 'lucide-react';
 import { cloudNames, errorText, openKeyPage } from '../lib/brain';
-import { onPhone, type PhoneLink } from '../lib/phone';
+import { onPhone, type PhoneLink, type ScreenStatus, type WakeStatus } from '../lib/phone';
 import { voiceLabel } from '../lib/androidTts';
 import { useAndroidTts } from '../lib/useAndroidTts';
 import { allowPilot } from '../lib/pilot';
-import { onPhoneModels, type PhoneLine } from '../lib/phoneUi';
+import { onPhoneModels, pcLinkStatus, type PhoneConnectionState, type PhoneLine } from '../lib/phoneUi';
+import { DEFAULT_WAKE_PHRASE, normalizeWakePhrase, wakePhraseError } from '../lib/handsFree';
 import { NOTES, type Notes } from '../lib/releaseNotes';
 import type { License } from '../lib/license';
 import type { Settings } from '../pages/UltronPage';
@@ -65,7 +66,7 @@ const HELP: [title: string, text: string, say?: string][] = [
   ['Talk to it', 'Tap the orb and speak, or type below.', 'What’s the weather in Pune?'],
   ['Quick commands', 'Alarms, timers, music, volume, calls and opening apps work at once, without an AI key.', 'Set a timer for 10 minutes'],
   ['Show it something', 'Tap the camera, point it at a menu, a plant or a page, and ask.', 'Translate this'],
-  ['Let it use your apps', 'Tap the crosshair and say the task. Pilot asks before it posts, sends, buys or deletes, and STOP ends it.', 'Open the calculator and work out 5 plus 4'],
+  ['Let it use your apps', 'Say “Pilot mode” or ask Dexter to do a task on your phone; it opens the Pilot card. Pilot asks before it posts, sends, buys or deletes, and STOP ends it.', 'Open the calculator and work out 5 plus 4'],
   ['Memory', 'It keeps what you tell it on this phone.', 'Remember that I park on level 3'],
   ['Change the look', 'Tap the figure at the top, or say it.', 'Humanoid mode'],
   ['With your PC', 'When it’s linked, your PC gets the commands. Add “on my phone” to do them here.', 'Set an alarm for 7 on my phone'],
@@ -83,6 +84,15 @@ type Props = {
   phoneVoices: SpeechSynthesisVoice[];
   link: PhoneLink;
   linked: boolean; // the PC answers right now
+  connection?: PhoneConnectionState;
+  wake?: WakeStatus | null;
+  onWakeToggle?: (on: boolean) => void;
+  onWakeStop?: () => void;
+  screen?: ScreenStatus | null;
+  screenMessage?: string;
+  onScreenToggle?: (on: boolean) => void;
+  onScreenLook?: () => void;
+  onScreenStop?: () => void;
   onLink: (l: PhoneLink) => void;
   onSave: (l: PhoneLink) => void;
   onScan: () => void;
@@ -120,6 +130,8 @@ export function PhoneSettings(p: Props) {
     onChange: update,
   });
   const voiceName = !p.linked || s.engine !== 'browser' ? (male ? 'Male' : 'Female') : 'Phone voice';
+  const wakePhrase = normalizeWakePhrase(s.wakePhrase ?? '') || DEFAULT_WAKE_PHRASE;
+  const wakeError = s.wakePhrase === undefined ? null : wakePhraseError(s.wakePhrase);
   const log = p.log ?? [];
   const models = onPhoneModels(link, gemma?.state === 'ready');
   const gemmaNow = gemma?.state === 'ready'
@@ -140,7 +152,7 @@ export function PhoneSettings(p: Props) {
           <>
             <Card>
               <Row icon={KeyRound} name="AI and keys" now={clouds.join(', ') || (gemma?.state === 'ready' ? 'Gemma on this phone' : 'Add a free key')} onClick={() => go('ai')} />
-              <Row icon={Monitor} name="Your PC" now={link.standalone ? 'Not used' : p.linked ? 'Linked' : link.address && link.key ? 'Not answering' : 'Not linked yet'} onClick={() => go('pc')} />
+              <Row icon={Monitor} name="Your PC" now={p.connection ? (link.standalone ? 'Standalone' : p.connection === 'linked' ? 'Linked' : pcLinkStatus(p.connection)) : link.standalone ? 'Not used' : p.linked ? 'Linked' : link.address && link.key ? 'Not answering' : 'Not linked yet'} onClick={() => go('pc')} />
             </Card>
             <Card>
               <Row icon={AudioLines} name="Voice and language" now={`${voiceName}, ${LANGS[s.lang]}`} onClick={() => go('voice')} />
@@ -216,7 +228,7 @@ export function PhoneSettings(p: Props) {
 
         {page === 'pc' && (
           <>
-            <PhoneLinkSettings link={link} linked={p.linked} onChange={p.onLink} onSave={p.onSave} onScan={p.onScan} onForget={p.onForget} />
+            <PhoneLinkSettings link={link} linked={p.linked} connection={p.connection} onChange={p.onLink} onSave={p.onSave} onScan={p.onScan} onForget={p.onForget} />
             {p.linked && (
               <label>
                 Your PC answers with
@@ -312,9 +324,32 @@ export function PhoneSettings(p: Props) {
               <span>Speaking speed <output>{s.rate.toFixed(2)}×</output></span>
               <input type="range" min="0.7" max="1.5" step="0.05" value={s.rate} onChange={(e) => update({ rate: Number(e.target.value) })} />
             </label>
+            <label>
+              Wake phrase
+              <input value={s.wakePhrase ?? DEFAULT_WAKE_PHRASE} onChange={(e) => update({ wakePhrase: e.target.value })} maxLength={40} autoCapitalize="words" spellCheck={false} />
+              {wakeError && <small role="alert">{wakeError}</small>}
+            </label>
             <Card>
-              <Switch name="Say “Dexter” to start" now="Follow-ups within 30 seconds don’t need it" on={s.wakeWord} onFlip={(on) => update({ wakeWord: on })} />
+              <Switch name={`Say “${wakePhrase}” to start`} now="Follow-ups within 30 seconds don’t need it" on={s.wakeWord} onFlip={(on) => update({ wakeWord: on })} />
             </Card>
+            {onPhone() && p.onWakeToggle && (
+              <>
+                <h3 className="ps-section-title">Hands-free wake word</h3>
+                <Card>
+                  <Switch name="Hands-free wake service" now="Listens while switched on with a visible notification and Stop. Pauses while you talk to Dexter." on={!!p.wake?.running} onFlip={p.onWakeToggle} />
+                </Card>
+                <p className="jv-hint" role="status">
+                  {p.wake?.error
+                    ? p.wake.error
+                    : p.wake?.running
+                      ? `Listening for “${p.wake.phrase || wakePhrase}”${p.wake.paused ? ' · paused' : ''}. Android’s notification has a Stop button.`
+                      : 'Off. Dexter listens only when you tap Talk or switch this on.'}
+                </p>
+                {p.wake?.running && (
+                  <button type="button" className="jv-reset" onClick={p.onWakeStop}>Stop hands-free</button>
+                )}
+              </>
+            )}
           </>
         )}
 
@@ -338,6 +373,30 @@ export function PhoneSettings(p: Props) {
             <Card>
               <Row icon={History} name="Conversation history" now={log.length ? `${log.length} messages in this session` : 'See what you and Dexter talked about'} onClick={() => go('history')} />
             </Card>
+            {onPhone() && p.onScreenToggle && (
+              <>
+                <h3 className="ps-section-title">Screen sharing</h3>
+                <Card>
+                  <Switch name="Share my screen with Dexter" now="Android asks for permission first. A visible notification and Stop stay on screen; frames are captured only when you ask." on={!!p.screen?.sharing || !!p.screen?.pending} onFlip={p.onScreenToggle} />
+                </Card>
+                <p className="jv-hint" role="status">
+                  {p.screen?.error
+                    ? p.screen.error
+                    : p.screen?.pending
+                      ? 'Waiting for Android’s screen sharing permission…'
+                      : p.screen?.sharing
+                        ? 'Screen sharing is on. Protected apps may appear black; Dexter says when a frame is blank.'
+                        : 'Off. Nothing on your screen is captured or stored.'}
+                </p>
+                {p.screen?.sharing && (
+                  <div className="ps-tts-actions">
+                    {p.onScreenLook && <button type="button" className="jv-reset" onClick={p.onScreenLook}>Look at my screen</button>}
+                    <button type="button" className="jv-reset" onClick={p.onScreenStop}>Stop sharing</button>
+                  </div>
+                )}
+                {p.screenMessage && <p className="jv-hint" role="status">{p.screenMessage}</p>}
+              </>
+            )}
           </>
         )}
         {page === 'history' && <ConversationHistory lines={log} />}
@@ -403,7 +462,8 @@ export function PhoneSettings(p: Props) {
           <>
             <p className="jv-hint">Android asks for each permission only when Dexter needs it. You can change any of them later in Android Settings; nothing here is a fake toggle.</p>
             <Card>
-              <Perm name="Microphone" now="Used only when you tap Talk, use the wake word, or start voice setup. Speech becomes text, and your question goes only to the AI you chose." />
+              <Perm name="Microphone" now="Used only when you tap Talk, switch on Hands-free wake service, or start voice setup. The wake service shows a persistent notification with Stop, pauses when you talk to Dexter, and never stores or uploads audio itself." />
+              <Perm name="Screen capture" now="Uses Android MediaProjection only after Android’s permission prompt. A visible notification and Stop control stay on screen; frames are captured only when you ask and are never stored. Protected apps can appear black, and Dexter says so instead of pretending it saw the screen." />
               <Perm name="Camera" now="Open only while you use the camera or scan your PC’s code. A picture is sent only with the question you ask, never as a video." />
               <Perm name="Alarms and timers" now="Dexter hands alarms, timers and reminders to Android’s clock app, so they ring on time even after a restart." />
               <Perm name="Accessibility" now="Pilot uses Dexter’s accessibility service to read the screen and tap for you, only while Pilot is switched on. It asks before sending, buying or deleting and never types passwords." />

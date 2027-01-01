@@ -2,6 +2,40 @@ import { describe, expect, it, vi } from 'vitest';
 import { VoiceTimer, summarizeVoiceTimings, type VoiceTimingStage } from './voice-metrics';
 
 describe('VoiceTimer', () => {
+  it('measures every stage after speech end relative to speech end, ignoring how long the user spoke', () => {
+    let time = 100;
+    const report = vi.fn();
+    const timer = new VoiceTimer(() => time, report);
+    timer.start();
+    time = 500;
+    expect(timer.mark('speech_end')).toBe(400); // from listen start
+    time = 650;
+    expect(timer.mark('transcript_final')).toBe(150); // from speech end
+    time = 900;
+    expect(timer.mark('tts_first_audio')).toBe(400);
+    expect(report.mock.calls).toEqual([
+      ['speech_end', 400],
+      ['transcript_final', 150],
+      ['tts_first_audio', 400],
+    ]);
+    expect(timer.snapshot()).toEqual({
+      fromSpeechEnd: true,
+      stages: { speech_end: 400, transcript_final: 150, tts_first_audio: 400 },
+    });
+  });
+
+  it('keeps pre-speech stages relative to listen start when speech end never arrives', () => {
+    let time = 100;
+    const timer = new VoiceTimer(() => time);
+    timer.start();
+    time = 160;
+    expect(timer.mark('transcript_final')).toBe(60);
+    expect(timer.snapshot().fromSpeechEnd).toBe(false);
+    timer.reset();
+    expect(timer.snapshot()).toEqual({ fromSpeechEnd: false, stages: {} });
+    expect(timer.mark('first_token')).toBeNull();
+  });
+
   it('reports stage durations from the beginning of a listening cycle', () => {
     let time = 100;
     const report = vi.fn();

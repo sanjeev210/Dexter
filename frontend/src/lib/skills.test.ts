@@ -93,5 +93,6 @@ it('says so when it could not check', async () => {
 it('tells the phone chat that it has no hands, and points to Pilot', () => {
   expect(HANDS_NOTE).toMatch(/cannot open apps.*take pictures/);
   expect(HANDS_NOTE).toMatch(/Never say you did/);
-  expect(HANDS_NOTE).toMatch(/Pilot.*crosshair/);
+  expect(HANDS_NOTE).toMatch(/Pilot mode/);
+  expect(HANDS_NOTE).not.toMatch(/crosshair/i);
 });

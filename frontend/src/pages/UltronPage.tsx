@@ -3,14 +3,14 @@ import type React from 'react';
 import { useNavigate } from 'react-router';
 import { ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio } from '../lib/api';
-import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, onPhone, onVoicePartial, onVoiceSpeechEnd, onVoiceTtsAudio, onVoiceTtsStart, saveLink, setAndroidVoice, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
+import { cameraCommand, captureScreen, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, onPhone, onScreenStatus, onVoicePartial, onVoiceSpeechEnd, onVoiceTtsAudio, onVoiceTtsStart, onWakeStatus, onWakeWord, pauseWakeWord, resumeWakeWord, saveLink, screenShareStatus, setAndroidVoice, setWakeWordPhrase, shownLook, speakNative, startScreenShare, startWakeWord, stopNative, stopScreenShare, stopWakeWord, wakeWordStatus, type Cam, type PhoneLink, type ScreenStatus, type WakeStatus } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isHindi, replyIn } from '../lib/language';
 import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
 import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusal';
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, isOwnerBlob, type Verdict } from '../lib/voiceCheck';
 import { monthStats } from '../lib/supportStats';
-import { shouldAutoStartMic, transcriptStandbyHint } from '../lib/handsFree';
+import { DEFAULT_WAKE_PHRASE, normalizeWakePhrase, shouldAutoStartMic, stripWakePhrase, transcriptStandbyHint, wakePhraseError } from '../lib/handsFree';
 import { useSupporter } from '../lib/early';
 import { checkKey, saveKey } from '../lib/license';
 import { NeuralOrb } from '../lib/neuralOrb';
@@ -19,7 +19,7 @@ import { PhoneHud, useBack, type Sheet } from '../components/PhoneHud';
 import { notesSeen, unseenNotes, type Notes } from '../lib/releaseNotes';
 import { PhoneSettings, pageBefore, WhatsNew, type SettingsPage } from '../components/PhoneSettings';
 import { usePhoneTheme } from '../lib/phoneTheme';
-import { modelBadge } from '../lib/phoneUi';
+import { connectionLabel, modelBadge, phoneConnectionState, type PhoneConnectionState } from '../lib/phoneUi';
 import { UpdateSheet, useUpdate } from '../components/PhoneUpdate';
 import { LinkQr, PhoneScan } from '../components/PhoneLink';
 import { PhoneSetup, type SetupStep } from '../components/PhoneSetup';
@@ -29,6 +29,7 @@ import { fly, pilotState } from '../lib/pilot';
 import { lessons } from '../lib/teach';
 import { facts, HANDS_NOTE, memoryNote } from '../lib/skills';
 import { instantTurn } from '../lib/instant';
+import { isAffirmative, isNegative, type Command } from '../lib/commands';
 import { PhoneVision } from '../components/PhoneVision';
 import { IN_APP, VisionMode, visionFrame } from '../components/VisionMode';
 import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type BrainErrorDetail, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
@@ -97,6 +98,8 @@ export type Settings = {
   creator: string; // used only on this PC, never sent to the cloud model
   autoListen: boolean; // start listening automatically without pressing Space
   wakeWord: boolean;
+  wakePhrase: string; // configurable wake phrase, e.g. "Dexter" or "Hey Nova"
+  wakeService: boolean; // Android optional foreground wake-word service (user-controlled, visible notification)
   sensitivity: number; // 1 (noisy room) .. 5 (quiet room)
   pauseMs: number; // silence that ends your sentence
   bargeIn: boolean; // talking while Ultron speaks interrupts it
@@ -121,6 +124,8 @@ const DEFAULTS: Settings = {
   creator: '',
   autoListen: false,
   wakeWord: false,
+  wakePhrase: DEFAULT_WAKE_PHRASE,
+  wakeService: false,
   sensitivity: 3,
   pauseMs: 1600,
   bargeIn: true,
@@ -168,6 +173,8 @@ function loadSettings(): Settings {
     if (saved.theme !== 'system' && saved.theme !== 'light' && saved.theme !== 'dark') delete saved.theme;
     if (typeof saved.ttsEngine !== 'string') delete saved.ttsEngine;
     if (typeof saved.ttsVoice !== 'string') delete saved.ttsVoice;
+    if (typeof saved.wakePhrase !== 'string' || wakePhraseError(saved.wakePhrase)) saved.wakePhrase = DEFAULT_WAKE_PHRASE;
+    if (typeof saved.wakeService !== 'boolean') delete saved.wakeService;
     // Phone, once: everyone starts with the neural orb, then chooses their own default in Settings.
     if (onPhone() && !saved.look) Object.assign(saved, { look: 'orb', orb: 'neural' });
     return { ...DEFAULTS, ...saved };
@@ -299,6 +306,18 @@ export function UltronPage() {
   const phoneTheme = usePhoneTheme(settings.theme, onPhone());
   const [showSettings, setShowSettings] = useState(false);
   const [settingsPage, setSettingsPage] = useState<SettingsPage>('menu'); // phone
+  const [voiceIssue, setVoiceIssue] = useState(''); // honest runtime TTS failure surface
+  const [pendingConfirm, setPendingConfirm] = useState<{ command: Command; prompt: string } | null>(null);
+  const pendingConfirmRef = useRef<Command | null>(null);
+  const [wake, setWake] = useState<WakeStatus>({ running: false, paused: false, phrase: DEFAULT_WAKE_PHRASE, lang: '', error: '' });
+  const wakeRef = useRef(wake);
+  wakeRef.current = wake;
+  const [screen, setScreen] = useState<ScreenStatus>({ sharing: false, pending: false, error: '' });
+  const [screenMessage, setScreenMessage] = useState('');
+  const screenFrameRef = useRef<string | null>(null);
+  const wakeTakeoverRef = useRef(false);
+  const wakeStartAttemptedRef = useRef(false);
+  const screenStartAttemptedRef = useRef(false);
   // First run: the setup tour (step VOICE records the owner's voice). null = closed.
   const [tour, setTour] = useState<number | null>(() =>
     // The tour is about the PC (and records your voice in the browser): not on the phone.
@@ -412,8 +431,14 @@ export function UltronPage() {
   }, [flying, phase]);
   const [log, setLog] = useState<Line[]>([]);
   const [errorReport, setErrorReport] = useState<ErrorReportInput | null>(null);
-  // Phone app: 'synced' = the PC answers (its brain, voice, history); else 'standalone'.
-  const [link, setLinkState] = useState<'pc' | 'synced' | 'standalone'>(onPhone() ? 'standalone' : 'pc');
+  // Phone app: honest link state. Starts as checking (never a fake "linked" or "standalone")
+  // until the first real reachability probe finishes.
+  const [connection, setConnection] = useState<PhoneConnectionState>(() =>
+    onPhone() ? phoneConnectionState(loadLink(), false, true) : 'standalone',
+  );
+  const connectionRef = useRef(connection);
+  connectionRef.current = connection;
+  const linkedNow = (): boolean => !onPhone() || connectionRef.current === 'linked';
   const [phoneLink, setPhoneLink] = useState<PhoneLink>(loadLink);
   const [pairing, setPairing] = useState<{ key: string; address: string | null } | null>(null);
   // Sponsorware: a supporter key opens new features a few weeks before everyone gets them.
@@ -428,9 +453,10 @@ export function UltronPage() {
     setSupKey('');
     return true;
   };
-  const relink = useCallback(async () => {
+  const relink = useCallback(async (showChecking = false) => {
+    if (onPhone() && showChecking) setConnection(phoneConnectionState(loadLink(), false, true));
     const ok = await checkLink();
-    if (onPhone()) setLinkState(ok ? 'synced' : 'standalone');
+    if (onPhone()) setConnection(phoneConnectionState(loadLink(), ok));
     // Shared chat: show where you left off (on the PC or the phone), and remember it.
     const past = await fetchHistory();
     setLog((l) => (l.length ? l : past.map((e) => ({ role: e.role, text: e.text, meta: e.from === 'phone' ? 'phone' : undefined, at: Math.round(e.ts * 1000) }))));
@@ -451,7 +477,10 @@ export function UltronPage() {
       return () => {
         dead = true;
       };
-    const id = setInterval(() => void checkLink().then((ok) => setLinkState(ok ? 'synced' : 'standalone')), 15000);
+    const id = setInterval(
+      () => void checkLink().then((ok) => setConnection(phoneConnectionState(loadLink(), ok))),
+      15000,
+    );
     return () => {
       dead = true;
       clearInterval(id);
@@ -649,7 +678,7 @@ export function UltronPage() {
   const runIdRef = useRef(0);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const recogRef = useRef<any>(null);
-  const heardRef = useRef<(said: string) => void>(() => {});
+  const heardRef = useRef<(said: string, wakeUsed?: boolean) => void>(() => {});
   const awakeRef = useRef(0); // follow-ups skip the wake word until this time
   const spokenRef = useRef(''); // reply currently being spoken (echo filter)
   const spokeAtRef = useRef(0); // when Ultron last finished speaking
@@ -678,13 +707,14 @@ export function UltronPage() {
   // Keep Android's persisted engine/voice in step with Settings on launch and changes.
   useEffect(() => {
     if (!onPhone()) return;
-    if (!settings.ttsEngine && !settings.ttsVoice) return;
     void setAndroidVoice({
       engine: settings.ttsEngine,
       voice: settings.ttsVoice,
       lang: settings.lang,
       male: isMaleVoice(settings.kokoroVoice),
-    }).catch(() => undefined);
+    })
+      .then(() => setVoiceIssue((prev) => (prev.startsWith('Phone voice setup failed:') ? '' : prev)))
+      .catch((e) => setVoiceIssue(`Phone voice setup failed: ${(e as Error)?.message ?? e}`));
   }, [settings.ttsEngine, settings.ttsVoice, settings.lang, settings.kokoroVoice]);
 
   const resetSettings = () => {
@@ -696,6 +726,15 @@ export function UltronPage() {
         lang: DEFAULTS.lang,
         male: isMaleVoice(DEFAULTS.kokoroVoice),
       }).catch(() => undefined);
+      if (wakeRef.current.running || settingsRef.current.wakeService) {
+        wakeStartAttemptedRef.current = true;
+        void stopWakeWord()
+          .then((s) => {
+            wakeRef.current = s;
+            setWake(s);
+          })
+          .catch((e) => setWake((prev) => ({ ...prev, running: false, paused: false, error: `Hands-free couldn't stop: ${(e as Error)?.message ?? e}` })));
+      }
     }
   };
 
@@ -1011,14 +1050,38 @@ export function UltronPage() {
     };
   }, []);
 
+  const resumeWakeIfNeeded = useCallback(() => {
+    if (!onPhone() || !settingsRef.current.wakeService) return;
+    if (!wakeRef.current.running || !wakeRef.current.paused) return;
+    void resumeWakeWord()
+      .then((s) => {
+        wakeRef.current = s;
+        setWake(s);
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const pauseWakeIfNeeded = useCallback(() => {
+    if (!onPhone() || !settingsRef.current.wakeService) return;
+    if (!wakeRef.current.running || wakeRef.current.paused) return;
+    void pauseWakeWord()
+      .then((s) => {
+        wakeRef.current = s;
+        setWake(s);
+      })
+      .catch(() => undefined);
+  }, []);
+
   /** Back to listening if the mic is live, else standby. */
   const resume = useCallback(() => {
     if (onPhone()) {
       // Android: the phone's recognizer, one sentence at a time, while the mic is on.
       if (!phoneEarsRef.current) {
         setHeardLive('');
+        resumeWakeIfNeeded();
         return go('idle');
       }
+      pauseWakeIfNeeded();
       const cycle = listenGuardRef.current.start();
       if (cycle === null) return; // a listen is already in flight
       setHeardLive('');
@@ -1032,8 +1095,17 @@ export function UltronPage() {
           voiceTimer.mark('transcript_final');
           if (!listenGuardRef.current.finish(cycle)) return; // stopped, replaced or stale
           setHeardLive('');
-          if (!active()) return;
-          if (!said) return resumeRef.current();
+          const stillActive = active();
+          const takeover = wakeTakeoverRef.current;
+          if (takeover) {
+            wakeTakeoverRef.current = false;
+            phoneEarsRef.current = false;
+          }
+          if (!stillActive) return;
+          if (!said) {
+            if (takeover) return void resume();
+            return resumeRef.current();
+          }
           // Standalone has no PC server with a pending "yes" (#81): answer without a round trip.
           // Linked still asks the PC, because it may be holding an action for confirmation.
           if (!isSynced()) return heardRef.current(said);
@@ -1047,9 +1119,11 @@ export function UltronPage() {
         (e) => {
           if (!listenGuardRef.current.finish(cycle)) return;
           setHeardLive('');
+          wakeTakeoverRef.current = false;
           phoneEarsRef.current = false;
           go('idle');
           setLog((l) => [...l, { role: 'system', text: `Microphone: ${(e as Error)?.message ?? e}` }]);
+          resumeWakeIfNeeded();
         },
       );
       return;
@@ -1057,7 +1131,7 @@ export function UltronPage() {
     if (!streamRef.current) return go('idle');
     go('listening');
     if (settingsRef.current.ears === 'whisper' || !startRecognition()) startRecorder();
-  }, [go, startRecognition, startRecorder]);
+  }, [go, pauseWakeIfNeeded, resumeWakeIfNeeded, startRecognition, startRecorder]);
   resumeRef.current = resume;
 
   // ----------------------------------------------------------------- speaking
@@ -1098,7 +1172,12 @@ export function UltronPage() {
             voice: s.ttsVoice,
             engine: s.ttsEngine,
           })
-            .catch(() => undefined)
+            .then(() => setVoiceIssue((prev) => (prev ? '' : prev)))
+            .catch((e) => {
+              const message = `Phone voice failed: ${(e as Error)?.message ?? e}`;
+              setVoiceIssue(message);
+              setLog((l) => [...l, { role: 'system', text: message }]);
+            })
             .then(resolve);
         const u = new SpeechSynthesisUtterance(text);
         const v = hindi ? speechSynthesis.getVoices().find((x) => x.lang === 'hi-IN') : pickBrowserVoice(s.browserVoice);
@@ -1156,6 +1235,25 @@ export function UltronPage() {
       say({ role: 'user', text });
       if (LEARN_VOICE.test(text)) setTour(VOICE);
 
+      let approve: Command | null = null;
+      const pendingConfirmCmd = pendingConfirmRef.current;
+      if (pendingConfirmCmd) {
+        pendingConfirmRef.current = null;
+        setPendingConfirm(null);
+        if (isNegative(text)) {
+          const cancelled = 'Cancelled.';
+          say({ role: 'ultron', text: cancelled });
+          go('speaking');
+          voiceTimer.mark('first_tts_enqueue');
+          await playBrowser(cancelled, runId);
+          voiceTimer.mark('turn_complete');
+          if (runId !== runIdRef.current) return;
+          abortRef.current = null;
+          return resume();
+        }
+        if (isAffirmative(text)) approve = pendingConfirmCmd;
+      }
+
       const view = onPhone() ? cameraCommand(text, camRef.current) : null;
       if (view) {
         setVision(view !== 'off');
@@ -1180,6 +1278,7 @@ export function UltronPage() {
                 linked: isSynced(),
                 still: () => runId === runIdRef.current,
                 signal: abort.signal,
+                approve,
               });
             } finally {
               if (runId === runIdRef.current) orbRef.current.tools = 0;
@@ -1192,6 +1291,18 @@ export function UltronPage() {
         setPilotCard(instant.state);
         abortRef.current = null;
         return go('idle');
+      }
+      if (instant?.kind === 'confirm') {
+        pendingConfirmRef.current = instant.command;
+        setPendingConfirm({ command: instant.command, prompt: instant.prompt });
+        say({ role: 'ultron', text: instant.prompt });
+        go('speaking');
+        voiceTimer.mark('first_tts_enqueue');
+        await playBrowser(instant.prompt, runId);
+        voiceTimer.mark('turn_complete');
+        if (runId !== runIdRef.current) return;
+        abortRef.current = null;
+        return resume();
       }
       if (instant?.kind === 'speak') {
         if (instant.look) setLook(instant.look);
@@ -1277,7 +1388,9 @@ export function UltronPage() {
         });
       };
 
-      let image = (visionRef.current && visionFrame.grab()) || null; // what the camera sees now
+      // A captured screen frame is used once for this turn; camera frames still come from vision mode.
+      let image = screenFrameRef.current || (visionRef.current && visionFrame.grab()) || null;
+      screenFrameRef.current = null;
       // A phone's camera takes a moment to start: wait for it rather than answer without looking.
       for (let i = 0; i < 50 && !image && onPhone() && visionRef.current; i++) {
         await new Promise((r) => setTimeout(r, 200));
@@ -1542,15 +1655,15 @@ export function UltronPage() {
 
   /** Shared by both ears: filter noise, apply the wake word, then answer. */
   const handleHeard = useCallback(
-    async (raw: string) => {
+    async (raw: string, wakeUsed = false) => {
       let said = raw.trim();
       console.info('[ultron] heard:', JSON.stringify(said));
       // Always listening: speaking over Ultron interrupts it (echo of its own
       // voice was already filtered out by the recognizer).
       if (phaseRef.current === 'thinking' || phaseRef.current === 'speaking') {
-        if (!settingsRef.current.bargeIn) return;
+        if (!settingsRef.current.bargeIn) return resumeWakeIfNeeded();
         // Only you stop it: a stop word, or words that are mostly not its own.
-        if (!STOP_WORDS.test(said) && !isBargeIn(said, spokenRef.current)) return;
+        if (!STOP_WORDS.test(said) && !isBargeIn(said, spokenRef.current)) return resumeWakeIfNeeded();
         interrupt();
       }
       // "stop" / "wait" just silences Ultron (already done above); no reply.
@@ -1561,21 +1674,23 @@ export function UltronPage() {
       };
       // Whisper hallucinates short filler on near-silence; ignore it.
       if (said.length < 2 || /^(thank you\.?|you\.?|bye\.?|\.+)$/i.test(said)) return ignore('sounded like noise');
-      if (settingsRef.current.wakeWord) {
-        // ponytail: fuzzy list of how speech-to-text tends to mishear "Dexter".
-        const WAKE = /\b(dexter|dextars|dester|destra|dexster|deckster|dextron|dex ter|de ster|deck star)\b/i;
-        // Only the first question needs the wake word; follow-ups within
+      if (!wakeUsed && settingsRef.current.wakeWord) {
+        // Only the first question needs the wake phrase; follow-ups within
         // FOLLOW_UP_MS of Dexter finishing a reply are heard directly.
+        const phrase = settingsRef.current.wakePhrase || DEFAULT_WAKE_PHRASE;
         const awake = Date.now() < awakeRef.current;
-        if (!awake && !WAKE.test(said)) return ignore('no "Dexter" wake word — turn it off in Settings to talk freely');
-        if (!awake) orbBeat('wakeAt');
-        said = said.replace(new RegExp(`^.*?${WAKE.source}[,.!?]?\\s*`, 'i'), '') || 'Yes?';
+        if (!awake) {
+          const stripped = stripWakePhrase(said, phrase);
+          if (stripped === null) return ignore(`no “${phrase}” wake phrase — turn it off in Settings to talk freely`);
+          orbBeat('wakeAt');
+          said = stripped;
+        }
       }
       await respond(said, true);
     },
-    [interrupt, orbBeat, respond, resume],
+    [interrupt, orbBeat, respond, resume, resumeWakeIfNeeded],
   );
-  heardRef.current = (said) => void handleHeard(said);
+  heardRef.current = (said, wakeUsed) => void handleHeard(said, wakeUsed);
   bargeRef.current = () => {
     interrupt();
     resume();
@@ -1679,6 +1794,7 @@ export function UltronPage() {
       resume();
     } else if (onPhone()) {
       phoneEarsRef.current = !phoneEarsRef.current;
+      wakeTakeoverRef.current = false;
       if (!phoneEarsRef.current) {
         listenGuardRef.current.cancel();
         setHeardLive('');
@@ -1705,16 +1821,226 @@ export function UltronPage() {
   const savePhoneLink = (l: PhoneLink) => {
     setPhoneLink(l);
     saveLink(l);
-    void relink();
+    void relink(true);
   };
+
+  const confirmPending = (yes: boolean) => {
+    if (!pendingConfirmRef.current) return;
+    ask(yes ? 'Yes' : 'No');
+  };
+
+  const toggleWakeService = (on: boolean) => {
+    if (!onPhone()) return;
+    wakeStartAttemptedRef.current = true;
+    const phrase = normalizeWakePhrase(settingsRef.current.wakePhrase) || DEFAULT_WAKE_PHRASE;
+    const invalid = wakePhraseError(settingsRef.current.wakePhrase);
+    if (on && invalid) {
+      setWake((prev) => ({ ...prev, running: false, paused: false, error: invalid }));
+      update({ wakeService: false });
+      return;
+    }
+    update({ wakeService: on });
+    if (!on) {
+      wakeTakeoverRef.current = false;
+      void stopWakeWord()
+        .then((s) => {
+          wakeRef.current = s;
+          setWake(s);
+        })
+        .catch((e) => {
+          const message = `Hands-free couldn't stop: ${(e as Error)?.message ?? e}`;
+          setWake((prev) => ({ ...prev, running: false, paused: false, error: message }));
+        });
+      return;
+    }
+    void startWakeWord(phrase, settingsRef.current.lang)
+      .then((s) => {
+        wakeRef.current = s;
+        setWake(s);
+      })
+      .catch((e) => {
+        const message = `Hands-free couldn't start: ${(e as Error)?.message ?? e}`;
+        update({ wakeService: false });
+        setWake((prev) => ({ ...prev, running: false, paused: false, error: message }));
+      });
+  };
+
+  const toggleScreenShare = (on: boolean) => {
+    if (!onPhone()) return;
+    if (!on) {
+      screenFrameRef.current = null;
+      setScreenMessage('');
+      void stopScreenShare()
+        .then((s) => setScreen(s))
+        .catch((e) => {
+          const message = `Screen sharing couldn't stop: ${(e as Error)?.message ?? e}`;
+          setScreen({ sharing: false, pending: false, error: message });
+        });
+      return;
+    }
+    screenStartAttemptedRef.current = true;
+    setScreenMessage('');
+    setScreen((prev) => ({ ...prev, pending: true, error: '' }));
+    void startScreenShare()
+      .then((s) => {
+        setScreen(s);
+        if (s.error) setScreenMessage(s.error);
+      })
+      .catch((e) => {
+        const message = `Screen sharing couldn't start: ${(e as Error)?.message ?? e}`;
+        setScreen({ sharing: false, pending: false, error: message });
+        setScreenMessage(message);
+      });
+  };
+
+  const lookAtScreen = async () => {
+    if (!onPhone()) return;
+    setScreenMessage('Capturing one frame…');
+    try {
+      const cap = await captureScreen();
+      if (!cap.ok || !cap.dataUrl) {
+        const message = cap.message || 'Screen capture failed.';
+        setScreenMessage(message);
+        say({ role: 'system', text: message });
+        return;
+      }
+      if (cap.blank) {
+        const message =
+          cap.message ||
+          'The screen frame was blank. Android protects some apps (passwords, banking) from capture.';
+        setScreenMessage(message);
+        say({ role: 'system', text: message });
+        return;
+      }
+      screenFrameRef.current = cap.dataUrl;
+      setScreenMessage(`Captured ${cap.width}×${cap.height} for your next question.`);
+      ask('What is on my screen?');
+    } catch (e) {
+      const message = `Screen capture failed: ${(e as Error)?.message ?? e}`;
+      setScreenMessage(message);
+      say({ role: 'system', text: message });
+    }
+  };
+
+  // Android hands-free wake service and explicit MediaProjection screen sharing:
+  // subscribe to native status/wake events, restore current status, and keep the
+  // configured wake phrase in step. The native side owns the visible notifications.
+  useEffect(() => {
+    if (!onPhone()) return;
+    let dead = false;
+    const offs: (() => void)[] = [];
+    const keep = (p: Promise<() => void>) =>
+      void p
+        .then((off) => {
+          if (dead) off();
+          else offs.push(off);
+        })
+        .catch(() => undefined);
+    keep(
+      onWakeStatus((s) => {
+        wakeRef.current = s;
+        setWake(s);
+        if (!s.running) wakeTakeoverRef.current = false;
+      }),
+    );
+    keep(
+      onWakeWord((raw, command) => {
+        if (dead || !raw || wakeTakeoverRef.current) return;
+        void pauseWakeWord()
+          .then((s) => {
+            if (dead) return;
+            wakeRef.current = s;
+            setWake(s);
+          })
+          .catch(() => undefined);
+        if (command) {
+          heardRef.current(command, true);
+        } else {
+          if (phaseRef.current === 'thinking' || phaseRef.current === 'speaking') {
+            resumeWakeIfNeeded();
+            return;
+          }
+          wakeTakeoverRef.current = true;
+          phoneEarsRef.current = true;
+          resumeRef.current();
+        }
+      }),
+    );
+    keep(
+      onScreenStatus((s) => {
+        setScreen(s);
+        if (s.error) setScreenMessage(s.error);
+        if (!s.sharing && !s.pending) screenFrameRef.current = null;
+      }),
+    );
+    void wakeWordStatus()
+      .then((s) => {
+        if (dead) return;
+        wakeRef.current = s;
+        setWake(s);
+        if (s.running) {
+          wakeStartAttemptedRef.current = true;
+          if (!settingsRef.current.wakeService) update({ wakeService: true });
+        }
+      })
+      .catch(() => undefined);
+    void screenShareStatus()
+      .then((s) => {
+        if (!dead) setScreen(s);
+      })
+      .catch(() => undefined);
+    return () => {
+      dead = true;
+      offs.forEach((off) => off());
+    };
+  }, []);
+
+  // Keep the native wake phrase in sync when changed in Settings (valid phrases only).
+  useEffect(() => {
+    if (!onPhone()) return;
+    if (wakePhraseError(settings.wakePhrase)) return;
+    const phrase = normalizeWakePhrase(settings.wakePhrase) || DEFAULT_WAKE_PHRASE;
+    void setWakeWordPhrase(phrase)
+      .then((s) => {
+        wakeRef.current = s;
+        setWake(s);
+      })
+      .catch(() => undefined);
+  }, [settings.wakePhrase]);
+
+  // Restore a persisted Hands-free wake service switch once per launch. Android's
+  // microphone permission is checked natively; failures are shown honestly and
+  // the setting is turned back off instead of pretending it is running.
+  useEffect(() => {
+    if (!onPhone() || !settings.wakeService || wakeStartAttemptedRef.current) return;
+    wakeStartAttemptedRef.current = true;
+    const invalid = wakePhraseError(settings.wakePhrase);
+    if (invalid) {
+      update({ wakeService: false });
+      setWake((prev) => ({ ...prev, error: invalid }));
+      return;
+    }
+    const phrase = normalizeWakePhrase(settings.wakePhrase) || DEFAULT_WAKE_PHRASE;
+    void startWakeWord(phrase, settings.lang)
+      .then((s) => {
+        wakeRef.current = s;
+        setWake(s);
+      })
+      .catch((e) => {
+        const message = `Hands-free couldn't start: ${(e as Error)?.message ?? e}`;
+        update({ wakeService: false });
+        setWake((prev) => ({ ...prev, running: false, paused: false, error: message }));
+      });
+  }, [settings.wakeService, settings.wakePhrase, settings.lang]);
+
   // Gemma takes a while to load: start that now if it is the one that will answer.
   useEffect(() => {
-    if (link !== 'standalone' || setup) return;
+    if (!onPhone() || connection === 'linked' || setup) return;
     const warm = () => void warmGemma(loadLink());
     warm();
     window.addEventListener('offline', warm);
     return () => window.removeEventListener('offline', warm);
-  }, [link, setup]);
+  }, [connection, setup]);
   const quiet = phase === 'idle' && !flying && !(pilotCard || support || vision || sheet || showSettings || scan || setup);
   const [news, setNews] = useState<Notes | null>(null); // once after an update
   const updates = useUpdate(quiet && !news);
@@ -1947,7 +2273,7 @@ export function UltronPage() {
 
   // ------------------------------------------------------------------- view
   const accent = ACCENTS[settings.accent].c;
-  const badge = modelBadge(phoneLink, { linked: link === 'synced', pcModel: settings.model, gemmaReady });
+  const badge = modelBadge(phoneLink, { linked: onPhone() && connection === 'linked', pcModel: settings.model, gemmaReady });
   const listening = (!!streamRef.current || phoneEarsRef.current) && phase !== 'idle';
   const statusText = {
     idle: 'Standby',
@@ -2021,7 +2347,16 @@ export function UltronPage() {
           theme={phoneTheme}
           model={badge}
           onModel={() => (setSettingsPage('models'), setShowSettings(true))}
-          linked={link === 'synced'}
+          linked={connection === 'linked'}
+          connection={connectionLabel(connection)}
+          wake={wake}
+          screen={screen}
+          voiceIssue={voiceIssue}
+          pendingPrompt={pendingConfirm?.prompt ?? null}
+          onConfirm={confirmPending}
+          onScreenLook={() => void lookAtScreen()}
+          onScreenStop={() => toggleScreenShare(false)}
+          onWakeStop={() => toggleWakeService(false)}
           local={local}
           log={log}
           heard={heardLive}
@@ -2030,7 +2365,6 @@ export function UltronPage() {
           vision={vision}
           pilot={flying}
           pilotCard={pilotCard}
-          onPilot={tapPilot}
           onPilotCard={(next) => {
             setPilotCard(null);
             if (next === 'start') setFlying(true);
@@ -2060,11 +2394,11 @@ export function UltronPage() {
                 ))}
               </ol>
             ) : (
-              <p className="ph-empty">{link === 'synced' ? 'Nothing yet. Ask me to do something on your PC.' : 'Link your PC in Settings to see what Dexter does there.'}</p>
+              <p className="ph-empty">{connection === 'linked' ? 'Nothing yet. Ask me to do something on your PC.' : 'Link your PC in Settings to see what Dexter does there.'}</p>
             )
           }
           pc={
-            stats && link === 'synced' ? (
+            stats && connection === 'linked' ? (
               <>
                 <div className="jv-meters">
                   <Meter label="Processor" pct={stats.cpu} value={`${Math.round(stats.cpu)}%`} spark={cpuHist} />
@@ -2089,7 +2423,7 @@ export function UltronPage() {
         <div>
           <div className="jv-brand">U·L·T·R·O·N</div>
           <div className="jv-sub">
-            {link === 'pc' ? 'Neural interface · online' : link === 'synced' ? 'Phone · linked to PC' : 'Phone · standalone'}
+            {!onPhone() ? 'Neural interface · online' : connection === 'linked' ? 'Phone · linked to PC' : connection === 'checking' ? 'Phone · checking PC link…' : 'Phone · standalone'}
           </div>
           <a className="jv-credit" href={`https://${REPO}`} target="_blank" rel="noopener noreferrer">
             Open Dexter · {REPO}
@@ -2540,7 +2874,16 @@ export function UltronPage() {
           pcVoices={KOKORO_VOICES}
           phoneVoices={voices}
           link={phoneLink}
-          linked={link === 'synced'}
+          linked={connection === 'linked'}
+          connection={connection}
+          wake={wake}
+          onWakeToggle={toggleWakeService}
+          onWakeStop={() => toggleWakeService(false)}
+          screen={screen}
+          screenMessage={screenMessage}
+          onScreenToggle={toggleScreenShare}
+          onScreenLook={() => void lookAtScreen()}
+          onScreenStop={() => toggleScreenShare(false)}
           onLink={setPhoneLink}
           onSave={savePhoneLink}
           onScan={() => (setVision(false), setScan(true))}

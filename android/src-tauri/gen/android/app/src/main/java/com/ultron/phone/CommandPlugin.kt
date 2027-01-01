@@ -38,6 +38,7 @@ class CommandArgs {
     var number: Int = -1
     var hour: Int = -1
     var minute: Int = -1
+    var confirmed: Boolean = false
 }
 
 @InvokeArg
@@ -58,6 +59,7 @@ class CommandPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun run(invoke: Invoke) {
         val a = invoke.parseArgs(CommandArgs::class.java)
+        DeviceActionRegistry.blockReason(a.action, a.confirmed)?.let { return invoke.reject(it) }
         val said = try { act(a) } catch (_: ActivityNotFoundException) { if (a.action in CLOCK) "Your clock app doesn't let me set that. Please set it there yourself." else null }
             catch (_: SecurityException) { "Your phone didn't allow that." }
         val answer = { text: String? -> invoke.resolve(JSObject().apply { if (text != null) put("said", text) }) }
@@ -132,6 +134,7 @@ class CommandPlugin(private val activity: Activity) : Plugin(activity) {
         // The dialer opens with the number: you press call.
         "call" -> if (!Regex("""\+?\d{3,15}""").matches(a.text)) null else { go(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", a.text, null))); "Press call when you're ready." }
         "playthis" -> play(a.text.take(100))
+        "toofar" -> "I can set reminders up to 24 hours ahead for now."
         else -> null
     }
 

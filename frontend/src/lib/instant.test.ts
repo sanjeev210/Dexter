@@ -7,8 +7,10 @@ const m = vi.hoisted(() => ({
   routine: null as string | null,
   memory: null as string | null,
   look: null as 'orb' | 'humanoid' | null,
-  command: null as { action: string } | null,
+  command: null as { action: string; text?: string } | null,
   commandResult: null as string | null,
+  sensitive: false,
+  confirmed: [] as boolean[],
   taskResult: 'Task done.',
   calls: [] as string[],
 }));
@@ -52,8 +54,14 @@ vi.mock('./commands', () => ({
     m.calls.push('parseCommand');
     return m.command;
   },
-  runCommand: async () => {
+  needsConfirmation: () => {
+    m.calls.push('needsConfirmation');
+    return m.sensitive;
+  },
+  confirmationPrompt: (c: { action: string; text?: string }) => `Confirm ${c.action}${c.text ? ` ${c.text}` : ''}?`,
+  runCommand: async (_c: { action: string }, opts?: { confirmed?: boolean }) => {
     m.calls.push('runCommand');
+    m.confirmed.push(!!opts?.confirmed);
     return m.commandResult;
   },
 }));
@@ -84,6 +92,8 @@ beforeEach(() => {
   m.look = null;
   m.command = null;
   m.commandResult = null;
+  m.sensitive = false;
+  m.confirmed = [];
   m.taskResult = 'Task done.';
   m.calls = [];
 });
@@ -169,6 +179,27 @@ describe('instantTurn', () => {
 
     expect(await instantTurn('torch on', opts(true))).toEqual({ kind: 'speak', text: 'Torch on.' });
     expect(m.calls).not.toContain('memory');
+  });
+
+  it('asks for confirmation before a sensitive command and executes it only when approved', async () => {
+    m.command = { action: 'call', text: '+919876543210' };
+    m.sensitive = true;
+    m.commandResult = 'Press call when you\'re ready.';
+    expect(await instantTurn('call +91 9876543210', opts())).toEqual({
+      kind: 'confirm',
+      command: { action: 'call', text: '+919876543210' },
+      prompt: 'Confirm call +919876543210?',
+    });
+    expect(m.calls).toContain('needsConfirmation');
+    expect(m.calls).not.toContain('runCommand');
+
+    m.calls = [];
+    expect(await instantTurn('yes', { ...opts(), approve: { action: 'call', text: '+919876543210' } })).toEqual({
+      kind: 'speak',
+      text: 'Press call when you\'re ready.',
+    });
+    expect(m.confirmed).toEqual([true]);
+    expect(m.calls).not.toContain('parseCommand');
   });
 
   it('returns null when a command cannot run so the AI can answer', async () => {

@@ -13,34 +13,55 @@ export type VoiceTimingStage =
   | 'first_audible_playback'
   | 'turn_complete';
 
+export type VoiceTimingSnapshot = {
+  fromSpeechEnd: boolean;
+  stages: Partial<Record<VoiceTimingStage, number>>;
+};
+
 export class VoiceTimer {
   private startedAt: number | null = null;
+  private speechEndAt: number | null = null;
   private readonly seen = new Set<VoiceTimingStage>();
+  private last: Partial<Record<VoiceTimingStage, number>> = {};
 
   constructor(
     private readonly now: () => number = () => performance.now(),
     private readonly report: (stage: VoiceTimingStage, elapsedMs: number) => void = (stage, elapsedMs) => {
-      console.info('[Dexter voice timing]', stage, `${elapsedMs.toFixed(1)}ms from listen start`);
+      console.info('[Dexter voice timing]', stage, `${elapsedMs.toFixed(1)}ms from speech end`);
     },
   ) {}
 
   start(): void {
     this.startedAt = this.now();
+    this.speechEndAt = null;
     this.seen.clear();
+    this.last = {};
   }
 
   mark(stage: VoiceTimingStage): number | null {
     if (this.startedAt === null || this.seen.has(stage)) return null;
+    const now = this.now();
+    if (stage === 'speech_end') this.speechEndAt = now;
+    // Every stage after speech end is measured from there, so recognition and
+    // response latency are not mixed with how long the user took to speak.
+    const base = stage === 'speech_end' ? this.startedAt : (this.speechEndAt ?? this.startedAt);
+    const elapsed = Math.max(0, now - base);
     this.seen.add(stage);
-    const elapsed = Math.max(0, this.now() - this.startedAt);
+    this.last[stage] = elapsed;
     this.report(stage, elapsed);
     if (stage === 'turn_complete') this.startedAt = null;
     return elapsed;
   }
 
+  snapshot(): VoiceTimingSnapshot {
+    return { fromSpeechEnd: this.speechEndAt !== null, stages: { ...this.last } };
+  }
+
   reset(): void {
     this.startedAt = null;
+    this.speechEndAt = null;
     this.seen.clear();
+    this.last = {};
   }
 }
 

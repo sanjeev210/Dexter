@@ -7,6 +7,69 @@ import { invoke } from '@tauri-apps/api/core';
 
 export type Command = { action: string; text?: string; number?: number; hour?: number; minute?: number };
 
+export type CommandActionSpec = {
+  id: string;
+  label: string;
+  /** Sensitive or irreversible actions need an explicit confirmation before the phone acts. */
+  sensitive?: boolean;
+};
+
+/**
+ * The explicit device-action registry. Android's DeviceActionRegistry.kt mirrors
+ * these ids and sensitivity flags; a missing id is never silently treated as success.
+ */
+export const COMMAND_ACTIONS: readonly CommandActionSpec[] = [
+  { id: 'open', label: 'open an app' },
+  { id: 'settings', label: 'open Android settings' },
+  { id: 'alarm', label: 'set an alarm' },
+  { id: 'timer', label: 'start a timer' },
+  { id: 'remindat', label: 'set a reminder' },
+  { id: 'remindin', label: 'set a reminder' },
+  { id: 'pause', label: 'pause music' },
+  { id: 'play', label: 'play music' },
+  { id: 'next', label: 'skip to the next track' },
+  { id: 'previous', label: 'go to the previous track' },
+  { id: 'louder', label: 'turn the volume up' },
+  { id: 'quieter', label: 'turn the volume down' },
+  { id: 'volume', label: 'set the volume' },
+  { id: 'torch', label: 'switch the flashlight' },
+  { id: 'battery', label: 'read the battery' },
+  { id: 'call', label: 'open the dialer', sensitive: true },
+  { id: 'playthis', label: 'search for music' },
+  { id: 'toofar', label: 'set a reminder further ahead' },
+];
+
+export function commandAction(id: string): CommandActionSpec | undefined {
+  return COMMAND_ACTIONS.find((a) => a.id === id);
+}
+
+/** Does this command need the user to confirm it before the native side may run it? */
+export function needsConfirmation(command: Command): boolean {
+  if (command.action === 'toofar') return false;
+  return commandAction(command.action)?.sensitive === true;
+}
+
+/** Human question shown and spoken before a sensitive action. */
+export function confirmationPrompt(command: Command): string {
+  if (command.action === 'call') {
+    const number = command.text || 'that number';
+    return `Open the dialer for ${number}? Say yes to continue or no to cancel.`;
+  }
+  const label = commandAction(command.action)?.label ?? command.action;
+  return `Are you sure you want me to ${label}? Say yes to continue or no to cancel.`;
+}
+
+const YES = /^\s*(yes|yeah|yep|yup|sure|ok|okay|confirm|do it|go ahead|haan|ha|हाँ|हां)\b/i;
+const NO = /^\s*(no|nope|nah|nope|cancel|stop|don'?t|do not|nahi|नहीं|नही)\b/i;
+
+export function isAffirmative(text: string): boolean {
+  return YES.test(text);
+}
+
+export function isNegative(text: string): boolean {
+  return NO.test(text);
+}
+
 /** "7", "7:30 am", "19:05", "noon": the next time the clock shows that. */
 export function nextClock(text: string, now: Date, morning = false): Date | null {
   const t = text.trim().toLowerCase().replace(/\./g, '').replace(/\s*o'?clock/, '');
@@ -115,7 +178,17 @@ export function parseCommand(said: string, linked = false, now = new Date()): Co
   return null;
 }
 
-/** Does it. What Ultron says, or null when the phone can't (no such app): then the AI gets the sentence. */
-export const runCommand = (c: Command): Promise<string | null> =>
-  c.action === 'toofar' ? Promise.resolve('I can set reminders up to 24 hours ahead for now.') :
-  invoke<{ said?: string }>('plugin:ultroncommand|run', c).then((r) => r.said || null, () => null);
+/**
+ * Does it. What Ultron says, or null when this phone truly has no handler for
+ * the action (then the sentence may go to the AI). JavaScript/plugin failures
+ * are reported honestly instead of being mistaken for success.
+ */
+export const runCommand = (c: Command, opts: { confirmed?: boolean } = {}): Promise<string | null> => {
+  if (c.action === 'toofar') return Promise.resolve('I can set reminders up to 24 hours ahead for now.');
+  if (!commandAction(c.action)) return Promise.resolve(null);
+  if (needsConfirmation(c) && !opts.confirmed) return Promise.resolve(confirmationPrompt(c));
+  return invoke<{ said?: string }>('plugin:ultroncommand|run', { ...c, confirmed: opts.confirmed === true }).then(
+    (r) => r.said || null,
+    (e) => `That action failed: ${e instanceof Error ? e.message : String(e || 'unknown error')}`,
+  );
+};

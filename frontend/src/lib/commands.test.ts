@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: async (_: string, c: { text?: string }) => (c.text === 'door' ? {} : { said: 'Opening Clock.' }) }));
 
-import { nextClock, parseCommand, runCommand } from './commands';
+import { COMMAND_ACTIONS, commandAction, confirmationPrompt, isAffirmative, isNegative, needsConfirmation, nextClock, parseCommand, runCommand } from './commands';
 
 const NOW = new Date(2026, 2, 1, 15, 0); // 1 March 2026, 3 pm
 const said = (s: string, linked = false) => parseCommand(s, linked, NOW);
@@ -59,4 +59,23 @@ it('hands back what the phone cannot do', async () => {
   expect(await runCommand({ action: 'open', text: 'clock' })).toBe('Opening Clock.');
   expect(await runCommand({ action: 'open', text: 'door' })).toBeNull();
   expect(await runCommand({ action: 'toofar' })).toMatch(/24 hours/);
+  await expect(runCommand({ action: 'not-a-real-action' })).resolves.toBeNull();
+});
+
+it('declares every device action explicitly and confirms sensitive ones', async () => {
+  const ids = COMMAND_ACTIONS.map((a) => a.id);
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(ids).toEqual(expect.arrayContaining(['open', 'settings', 'alarm', 'timer', 'call', 'torch', 'battery', 'playthis']));
+  expect(commandAction('call')).toMatchObject({ id: 'call', sensitive: true });
+  expect(needsConfirmation({ action: 'call', text: '+919876543210' })).toBe(true);
+  expect(needsConfirmation({ action: 'torch', number: 1 })).toBe(false);
+  expect(confirmationPrompt({ action: 'call', text: '+919876543210' })).toMatch(/Open the dialer for \+919876543210\?/);
+  // Unconfirmed sensitive commands never reach the native plugin as success.
+  expect(await runCommand({ action: 'call', text: '+919876543210' })).toMatch(/Say yes to continue/);
+  expect(await runCommand({ action: 'call', text: '+919876543210' }, { confirmed: true })).toBe('Opening Clock.');
+  expect(isAffirmative('yes please')).toBe(true);
+  expect(isAffirmative('haan')).toBe(true);
+  expect(isNegative('no, cancel')).toBe(true);
+  expect(isNegative('nahi')).toBe(true);
+  expect(isNegative('yes')).toBe(false);
 });

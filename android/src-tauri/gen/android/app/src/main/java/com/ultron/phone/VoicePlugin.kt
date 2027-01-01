@@ -352,7 +352,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
                 if (active.isEmpty()) return@Runnable
                 sentences.clear()
                 tts?.stop()
-                active.forEach { it.resolve() }
+                active.forEach { it.reject("Text-to-speech stopped responding.") }
                 main.post { syncAudioFocus() }
             }
             progressWatchdog = task
@@ -645,7 +645,14 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
 
     private fun failed(id: String) {
         val (args, voice) = sentences.remove(id) ?: return finish(id)
-        if (voice == null || !speaking.containsKey(id)) return finish(id) // the usual voice failed too, or you stopped it
+        if (!speaking.containsKey(id)) return finish(id) // you stopped it
+        if (voice == null) {
+            // No usable voice is left: report the failure instead of pretending the sentence played.
+            speaking.remove(id)?.reject("Text-to-speech failed on this phone.")
+            touchTtsProgress()
+            main.post { syncAudioFocus() }
+            return
+        }
         if (voice.isNetworkConnectionRequired) onlineAgain = System.currentTimeMillis() + 60_000
         else {
             broken.add(voice.name)

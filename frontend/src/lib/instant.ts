@@ -6,7 +6,7 @@
  * Lessons are prefetched while the phone is listening; when the cache is warm
  * a direct command is classified without awaiting the native lesson store.
  */
-import { parseCommand, runCommand } from './commands';
+import { confirmationPrompt, needsConfirmation, parseCommand, runCommand, type Command } from './commands';
 import { LOOK_SAID, lookCommand } from './phone';
 import { pilotState } from './pilot';
 import { routineCommand } from './routines';
@@ -15,15 +15,23 @@ import { cachedLessons, lessons, parseTask, runTask } from './teach';
 
 export type InstantTurn =
   | { kind: 'speak'; text: string; look?: 'orb' | 'humanoid' }
-  | { kind: 'pilot'; state: 'old' | 'off' | 'ready' };
+  | { kind: 'pilot'; state: 'old' | 'off' | 'ready' }
+  | { kind: 'confirm'; command: Command; prompt: string };
 
 export type InstantOptions = {
   linked: boolean;
   still: () => boolean;
   signal: AbortSignal;
+  /** A pending sensitive command the user just said yes to. */
+  approve?: Command | null;
 };
 
 export async function instantTurn(text: string, opts: InstantOptions): Promise<InstantTurn | null> {
+  if (opts.approve) {
+    const said = await runCommand(opts.approve, { confirmed: true });
+    if (said) return { kind: 'speak', text: said };
+    return null;
+  }
   const known = cachedLessons() ?? (await lessons());
   const task = parseTask(text, known.map((l) => l.name));
   if (task) {
@@ -44,6 +52,7 @@ export async function instantTurn(text: string, opts: InstantOptions): Promise<I
   }
   const command = parseCommand(text, opts.linked);
   if (command) {
+    if (needsConfirmation(command)) return { kind: 'confirm', command, prompt: confirmationPrompt(command) };
     const said = await runCommand(command);
     if (said) return { kind: 'speak', text: said };
   }

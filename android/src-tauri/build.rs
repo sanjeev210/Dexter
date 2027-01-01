@@ -12,7 +12,20 @@ fn main() {
     };
     tauri_build::try_build(
         tauri_build::Attributes::new()
-            .plugin("ultronvoice", plugin(&["listen", "speak", "stop", "qr", "register_listener", "remove_listener"]))
+            .plugin(
+                "ultronvoice",
+                plugin(&[
+                    "listen",
+                    "speak",
+                    "stop",
+                    "qr",
+                    "listEngines",
+                    "listVoices",
+                    "setVoice",
+                    "register_listener",
+                    "remove_listener",
+                ]),
+            )
             .plugin(
                 "ultronbrain",
                 plugin(&[
@@ -31,7 +44,15 @@ fn main() {
             )
             .plugin("ultronpilot", plugin(&["state", "allow", "fly", "halt", "learn", "replay", "lessons", "unlearn"]))
             .plugin("ultroncommand", plugin(&["run", "lookup"]))
-            .plugin("ultronupdate", plugin(&["state", "get", "install"])),
+            .plugin("ultronupdate", plugin(&["state", "get", "install"]))
+            .plugin(
+                "ultronwake",
+                plugin(&["start", "stop", "pause", "resume", "status", "setPhrase", "register_listener", "remove_listener"]),
+            )
+            .plugin(
+                "ultronscreen",
+                plugin(&["start", "stop", "status", "capture", "register_listener", "remove_listener"]),
+            ),
     )
     .expect("tauri build");
 }

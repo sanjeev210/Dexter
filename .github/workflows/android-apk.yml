@@ -94,7 +94,7 @@ jobs:
           BT=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$BT/aapt" dump badging "$APK" | tee /tmp/badging.txt
           grep -q "package: name='com.ultron.phone'" /tmp/badging.txt
-          grep -q "versionName='1.0.7'" /tmp/badging.txt
+          grep -q "versionName='1.0.8'" /tmp/badging.txt
           grep -q "application-label:'Dexter'" /tmp/badging.txt
           "$BT/apksigner" verify --verbose --print-certs "$APK"
           unzip -l "$APK" | tee /tmp/apk-entries.txt
@@ -107,11 +107,11 @@ jobs:
             exit 1
           fi
           mkdir -p dist
-          cp "$APK" dist/Dexter-v1.0.7-debug-arm64.apk
-          ls -lh dist/Dexter-v1.0.7-debug-arm64.apk
-          sha256sum dist/Dexter-v1.0.7-debug-arm64.apk | tee /tmp/apk-sha256.txt
+          cp "$APK" dist/Dexter-v1.0.8-debug-arm64.apk
+          ls -lh dist/Dexter-v1.0.8-debug-arm64.apk
+          sha256sum dist/Dexter-v1.0.8-debug-arm64.apk | tee /tmp/apk-sha256.txt
       - uses: actions/upload-artifact@v7
         with:
-          name: dexter-android-apk-1.0.7
-          path: dist/Dexter-v1.0.7-debug-arm64.apk
+          name: dexter-android-apk-1.0.8
+          path: dist/Dexter-v1.0.8-debug-arm64.apk
           if-no-files-found: error
