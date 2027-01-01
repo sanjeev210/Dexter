@@ -28,7 +28,7 @@ describe('colour helpers', () => {
 });
 
 describe('Dexter premium palette contrast', () => {
-  const pairs = (p: typeof DEXTER_DARK): Array<[string, string, number]> => [
+  const pairs = (p: typeof DEXTER_DARK): Array<[string, string, string, number]> => [
     ['body text', p.text, p.bg, 7],
     ['muted text', p.muted, p.bg, 4.5],
     ['dim text', p.dim, p.bg, 4.5],
