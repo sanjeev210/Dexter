@@ -103,7 +103,11 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(id: String) = touchTtsProgress()
+            override fun onStart(id: String) {
+                touchTtsProgress()
+                // First audible word of a turn: the HUD marks its voice timing here.
+                trigger("speechStart", JSObject())
+            }
             override fun onDone(id: String) = finish(id)
             @Deprecated("Deprecated in Java")
             override fun onError(id: String) = failed(id)
@@ -263,7 +267,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
         val r = recognizer ?: SpeechRecognizer.createSpeechRecognizer(activity).also { recognizer = it }
         var lastPartial = ""
         r.setRecognitionListener(object : RecognitionListener {
-            override fun onResults(results: Bundle) {
+            override fun onResults(results: Bundle?) {
                 if (pending !== invoke || recognizer !== r) return
                 answer(invoke, results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: "")
             }
@@ -424,7 +428,7 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.parseArgs(QrArgs::class.java)
         val gray = Base64.decode(args.gray, Base64.DEFAULT)
         val w = args.width
-        if (w <= 0 || gray.size < w || gray.size > 4_000_000) return invoke.reject("Bad picture")
+        if (w <= 0 || gray.size < w || gray.size > w * 4_000_000) return invoke.reject("Bad picture")
         val h = gray.size / w
         val out = JSObject()
         val picture = PlanarYUVLuminanceSource(gray, w, h, 0, 0, w, h, false)

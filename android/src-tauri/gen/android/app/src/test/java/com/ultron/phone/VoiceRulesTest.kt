@@ -26,6 +26,26 @@ class VoiceRulesTest {
         assertNull(VoiceRules.pick(fresh.take(1), "eng", "IND", true))
     }
 
+    @Test fun theMoreNaturalVoiceWinsEvenWhenItNeedsTheNetwork() {
+        val natural = listOf(
+            VoiceInfo("en-in-x-end-local", "eng", "IND", 200, false),
+            VoiceInfo("en-in-x-end-network", "eng", "IND", 400, true),
+        )
+        assertEquals("en-in-x-end-network", VoiceRules.pick(natural, "eng", "IND", true)?.name)
+        // Equal quality: the offline voice still wins (no network dependency).
+        val equal = listOf(
+            VoiceInfo("en-in-x-end-local", "eng", "IND", 400, false),
+            VoiceInfo("en-in-x-end-network", "eng", "IND", 400, true),
+        )
+        assertEquals("en-in-x-end-local", VoiceRules.pick(equal, "eng", "IND", true)?.name)
+        // The right country still beats a better voice from another one.
+        val abroad = listOf(
+            VoiceInfo("en-in-x-end-local", "eng", "IND", 200, false),
+            VoiceInfo("en-in-x-gbb-network", "eng", "GBR", 400, true),
+        )
+        assertEquals("en-in-x-end-local", VoiceRules.pick(abroad, "eng", "IND", true)?.name)
+    }
+
     @Test fun neverAnotherLanguage() = assertNull(VoiceRules.pick(phone, "por", "BRA", true))
 
     @Test fun namesOfOtherMakers() {

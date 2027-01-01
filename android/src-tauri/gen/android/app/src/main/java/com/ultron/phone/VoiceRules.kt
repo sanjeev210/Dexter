@@ -23,11 +23,15 @@ object VoiceRules {
     }
 
     /**
-     * The best voice of that language and sex: the same country first, then offline, then quality.
+     * The best voice of that language and sex: the same country first, then the
+     * highest quality, then offline. Quality beats offline on purpose: the phone's
+     * local voices (`…-local`) are the robotic ones, while its network voices are
+     * free and far more natural. A network voice that fails is skipped for a minute
+     * (VoicePlugin's onlineAgain), and the offline twin speaks instead.
      * An offline voice still to be downloaded stays silent; its online twin speaks meanwhile.
      */
     fun pick(voices: List<VoiceInfo>, lang: String, country: String, male: Boolean): VoiceInfo? =
         voices.filter { it.lang == lang && isMale(it.name) == male && (it.installed || it.network) }
             .sortedBy { it.name }
-            .maxWithOrNull(compareBy({ it.country == country }, { !it.network }, { it.quality }))
+            .maxWithOrNull(compareBy({ it.country == country }, { it.quality }, { !it.network }))
 }
