@@ -69,8 +69,8 @@ class VoiceRulesTest {
         val names = VoiceRules.forLanguage(many, "eng", "IND").map { it.name }
         // Same country first, offline before online, higher quality first; never other languages.
         assertEquals(listOf("en-in-x-ena-local", "en-in-x-end-local", "en-in-x-end-network", "en-in-x-ene-network"), names.take(4))
-        assertEquals(Boolean.FALSE, names.contains("en-in-uninstalled"))
-        assertEquals(Boolean.FALSE, names.contains("hi-in-x-hia-local"))
-        assertEquals(Boolean.TRUE, names.containsAll(listOf("en-gb-x-gbb-local", "en-US-language")))
+        assertEquals(false, names.contains("en-in-uninstalled"))
+        assertEquals(false, names.contains("hi-in-x-hia-local"))
+        assertEquals(true, names.containsAll(listOf("en-gb-x-gbb-local", "en-US-language")))
     }
 }
